@@ -78,6 +78,26 @@ STATUS_OK = "ok"
 STATUS_NO_COVERAGE = "no_coverage"
 STATUS_ERROR = "error"
 
+#: 日K陈旧阈值 (天)。最新一根收盘距参考日超过此值 → 视为源已停更, 折叠进
+#: :data:`STATUS_NO_COVERAGE` (不入库), 而非 :data:`STATUS_OK`。
+#:
+#: 🔴 三态原本只判 ``frame.is_empty()``: 源返回**非空但陈旧**的序列会被当 OK 写入。
+#: 实测 ``HSCI`` (恒生综合) 腾讯日K停更于 2011-01-21 (``count=400`` 返回 300 行全止于
+#: 2011), 若收它会用 2011 数据冒充当前图表 —— 比无覆盖更误导 (方案 §11.1)。
+#: 港股指数逐日交易, 最长合法缺口 (周末 + 公众假期簇, 如圣诞/新年/农历新年) 约 10 天;
+#: 取 30 天留 3 倍余量防误报, 同时足以抓住停更多年的死序列。阈值只判「过旧」,
+#: 未来日期 (负差) 不在此闸范围 (属另一类异常)。
+HK_INDEX_STALE_DAYS = 30
+
+
+def _reference_today() -> date:
+    """陈旧判定的参考「今天」(可被测试 monkeypatch 钉死, 避免随真实时间漂移)。
+
+    用本机日期即可: 阈值 30 天远粗于时区/半日市的小时级差异, 无需 market_now 精度。
+    生产路径经 :func:`iter_hk_index_daily_frames` 的 ``today=None`` 落到这里。
+    """
+    return date.today()
+
 
 def hk_index_universe(symbols: Iterable[str] | None = None) -> list[str]:
     """要同步的港股指数代码 (排序 → URL 与落盘顺序可复现)。
@@ -154,15 +174,24 @@ def iter_hk_index_daily_frames(
     client: TencentClient,
     symbols: Sequence[str],
     count: int = HK_INDEX_DAILY_COUNT,
+    *,
+    today: date | None = None,
 ) -> Iterator[tuple[str, pl.DataFrame, str]]:
     """逐标的产出 ``(symbol, frame, status)``, **每个 symbol 都产出一项**。
 
     status 三态见 :data:`STATUS_OK` / :data:`STATUS_NO_COVERAGE` / :data:`STATUS_ERROR`。
     单标的异常**不中断整批** (告警后继续), 由调用方按 status 分类统计。
 
-    与 A 股批量接口不同, 腾讯日K是单标的端点 → 天然逐个请求。限速/熔断/重试
-    由 :class:`TencentClient` 自己持有 (令牌桶 + 熔断器按主机分桶), 此处不叠加 sleep。
+    🔴 **陈旧闸**: 非空帧还要判最新一根日期 —— 距参考日超过
+    :data:`HK_INDEX_STALE_DAYS` 天 → 源已停更, 折叠进 :data:`STATUS_NO_COVERAGE`
+    (空帧、不入库) 并记 WARNING (区别于真无覆盖的 INFO)。否则停更多年的序列
+    (实测 HSCI 止于 2011) 会被当 OK 写入, 用陈旧数据冒充当前图表 (方案 §11.1)。
+
+    today: 陈旧判定参考日; None → :func:`_reference_today` (本机今天)。测试可显式
+    传入钉死时钟。与 A 股批量接口不同, 腾讯日K是单标的端点 → 天然逐个请求。限速/
+    熔断/重试由 :class:`TencentClient` 自己持有 (令牌桶 + 熔断器按主机分桶), 此处不叠加 sleep。
     """
+    ref = today if today is not None else _reference_today()
     for symbol in symbols:
         code = f"{_TENCENT_INDEX_PREFIX}{symbol}"
         try:
@@ -177,6 +206,15 @@ def iter_hk_index_daily_frames(
             logger.info("港股指数 %s 腾讯无日K覆盖 (返回 %d 行), 跳过", symbol, len(rows))
             yield symbol, pl.DataFrame(), STATUS_NO_COVERAGE
             continue
+        latest = frame.get_column("date").max()
+        if latest is not None and (ref - latest).days > HK_INDEX_STALE_DAYS:
+            # 非空但停更 → 折叠进无覆盖 (不入库), WARNING 提示源降级而非真无覆盖
+            logger.warning(
+                "港股指数 %s 日K陈旧 (最新 %s 距参考日 %s 超 %d 天), 记无覆盖不入库",
+                symbol, latest, ref, HK_INDEX_STALE_DAYS,
+            )
+            yield symbol, pl.DataFrame(), STATUS_NO_COVERAGE
+            continue
         yield symbol, frame, STATUS_OK
 
 
@@ -187,6 +225,7 @@ def sync_hk_index_daily(
     count: int | None = None,
     client: TencentClient | None = None,
     on_progress=None,
+    today: date | None = None,
 ) -> tuple[int, list[str]]:
     """同步港股指数日K + enriched → ``kline_hk_index_daily/`` / ``kline_hk_index_enriched/``。
 
@@ -194,9 +233,12 @@ def sync_hk_index_daily(
     (:data:`STATUS_ERROR`), 不含「源无覆盖」—— 后者是腾讯指数覆盖面的客观事实
     (27 个白名单代码中仅 14 个有日K), 记为失败会让调用方每轮误判。
     无覆盖的代码单独以 INFO 汇总, 其**实时快照仍可用** (新浪覆盖全部 27 个)。
+    **陈旧停更**的序列 (最新一根超 :data:`HK_INDEX_STALE_DAYS` 天) 同样折叠进无覆盖
+    (不入库、不算失败), 由 :func:`iter_hk_index_daily_frames` 记 WARNING 区分。
 
     on_progress: ``(done, total)`` 回调, 与 ``sync_hk_daily`` 同签名。
     client: 复用外部 ``TencentClient`` (共享令牌桶); None 时自建并在 finally 关闭。
+    today: 陈旧判定参考日 (透传给 iter); None → 本机今天。测试可钉死时钟。
 
     ⚠️ enriched 必须用 ``market=Market.HK`` 生成 (换手率的 volume 单位系数按市场
     取值)。指数无流通股本 → ``instruments=None``, 不产换手率/涨跌停信号列。
@@ -215,7 +257,7 @@ def sync_hk_index_daily(
     frames: list[pl.DataFrame] = []
     done = 0
     try:
-        for symbol, frame, status in iter_hk_index_daily_frames(client, universe, limit):
+        for symbol, frame, status in iter_hk_index_daily_frames(client, universe, limit, today=today):
             done += 1
             if status is STATUS_OK:
                 frames.append(frame)

@@ -11,6 +11,7 @@ volume 落成 null (``filter_halt_days`` 把整帧当停牌滤空)。只有钉�
 from __future__ import annotations
 
 import datetime as dt
+import logging
 
 import polars as pl
 import pytest
@@ -123,6 +124,17 @@ def env(tmp_path):
     app.include_router(hk_api.router)
     app.state.repo = repo
     return TestClient(app), repo, tmp_path
+
+
+@pytest.fixture(autouse=True)
+def _freeze_staleness_clock(monkeypatch):
+    """钉死陈旧判定参考日 = 样本收盘日 (2026-11-13)。
+
+    日K样本固定为 2026-11-13。若参考日随真实「今天」漂移, 样本会在某天突然「变陈旧」
+    让既有同步测试集体翻红 (定时炸弹)。autouse 把整模块参考日钉死, 既有测试无需改
+    调用点; 新增陈旧测试显式传 ``today=`` 或构造旧帧, 不依赖此钉死值。
+    """
+    monkeypatch.setattr(index_sync_hk, "_reference_today", lambda: dt.date(2026, 11, 13))
 
 
 # ---------------------------------------------------------------------------
@@ -432,6 +444,74 @@ def test_sync_error_in_one_symbol_does_not_abort_batch(env):
     assert written == 4
     assert failed == ["HSTECH"]
     assert {r[0] for r in repo.execute_all("SELECT DISTINCT symbol FROM kline_hk_index_daily")} == {"HSI", "VHSI"}
+
+
+# ---------------------------------------------------------------------------
+# 4b. 日K陈旧闸 (方案 §11.1: 非空但停更 → 折叠进无覆盖, 不入库)
+# ---------------------------------------------------------------------------
+
+#: 停更多年的陈旧样本 (实测 HSCI 腾讯日K止于 2011-01-21)。列序同 TENCENT_HSI_ROWS。
+STALE_ROWS = [
+    ["2011-01-20", "23000.0", "23100.0", "23200.0", "22900.0", "1000000"],
+    ["2011-01-21", "23100.0", "23050.0", "23150.0", "22950.0", "1000000"],
+]
+
+
+def test_stale_daily_folds_into_no_coverage(caplog):
+    """🔴 非空但停更多年的日K必须记无覆盖 (空帧不入库), 不能当 OK 写入冒充当前图表。
+
+    三态原本只判 ``is_empty()``: HSCI 返回 300 行全止于 2011 会被当 OK → 用 2011
+    数据画当前图, 比无覆盖更误导。陈旧闸把最新一根超阈值的折叠进无覆盖并记 WARNING。
+    """
+    fake = FakeTencent({"HSI": STALE_ROWS})
+    with caplog.at_level(logging.WARNING, logger="app.services.index_sync_hk"):
+        out = list(index_sync_hk.iter_hk_index_daily_frames(fake, ["HSI"], today=dt.date(2026, 11, 13)))
+    assert len(out) == 1
+    sym, frame, status = out[0]
+    assert sym == "HSI"
+    assert status == index_sync_hk.STATUS_NO_COVERAGE
+    assert frame.is_empty()
+    assert any("陈旧" in r.message for r in caplog.records)
+
+
+def test_fresh_daily_within_threshold_is_ok():
+    """阈值内 (距参考日 29 天 ≤ 30) 仍判 OK —— 周末/假期簇造成的合法缺口不误杀。"""
+    rows = [["2026-10-15", "1", "2", "3", "0.5", "100"]]  # 距 2026-11-13 恰 29 天
+    fake = FakeTencent({"HSI": rows})
+    out = list(index_sync_hk.iter_hk_index_daily_frames(fake, ["HSI"], today=dt.date(2026, 11, 13)))
+    assert out[0][2] == index_sync_hk.STATUS_OK
+    assert not out[0][1].is_empty()
+
+
+def test_stale_boundary_just_over_threshold():
+    """刚过阈值 (距参考日 31 天 > 30) → 无覆盖。钉死边界, 防阈值被悄悄改大。"""
+    rows = [["2026-10-13", "1", "2", "3", "0.5", "100"]]  # 距 2026-11-13 恰 31 天
+    fake = FakeTencent({"HSI": rows})
+    out = list(index_sync_hk.iter_hk_index_daily_frames(fake, ["HSI"], today=dt.date(2026, 11, 13)))
+    assert out[0][2] == index_sync_hk.STATUS_NO_COVERAGE
+
+
+def test_sync_stale_symbol_not_written_not_failed(env):
+    """陈旧代码: 写入 0 行、不进 failed (折叠进无覆盖), 且不落任何日K目录。"""
+    _, repo, tmp_path = env
+    fake = FakeTencent({"HSI": STALE_ROWS})
+    written, failed = index_sync_hk.sync_hk_index_daily(
+        repo, symbols=["HSI"], client=fake, today=dt.date(2026, 11, 13)
+    )
+    assert (written, failed) == (0, [])
+    # 目录可能被仓库预创建, 但必须无任何 parquet 落盘 (陈旧帧不入库)
+    assert list((tmp_path / "kline_hk_index_daily").rglob("*.parquet")) == []
+
+
+def test_sync_stale_does_not_abort_fresh_batch(env):
+    """陈旧与新鲜混批: 只写新鲜标的, 陈旧的不算失败也不中断整批。"""
+    _, repo, _ = env
+    fake = FakeTencent({"HSI": TENCENT_HSI_ROWS, "HSCEI": STALE_ROWS})
+    written, failed = index_sync_hk.sync_hk_index_daily(
+        repo, symbols=["HSI", "HSCEI"], client=fake, today=dt.date(2026, 11, 13)
+    )
+    assert written == 2 and failed == []
+    assert {r[0] for r in repo.execute_all("SELECT DISTINCT symbol FROM kline_hk_index_daily")} == {"HSI"}
 
 
 # ---------------------------------------------------------------------------

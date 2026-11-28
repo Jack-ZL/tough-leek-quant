@@ -627,7 +627,9 @@ QuantMind 生产验证：`backend/services/api/market_analysis_hk/quanthk_feed.p
 | `HSMI` 恒生中国内地综合 | 有效但 name 返回英文 "HSMI"、`amount=0` | **无覆盖**（`day=[]`） | 仅快照、无图表、英文名，边际价值低 |
 | `CESHKB` | code/name 字段**全空**（有价格但无名） | — | 落库即无名指数 |
 
-🔴 `HSCI`/`HSMI`/`HSCASI` 走新浪**另一套降级馈送**（name=英文代码、volume 带小数、`amount=0`、无 52 周高低），与白名单 27 只的正规馈送（中文名、整数 volume、真实 amount）不同。**结论：「指数覆盖扩充」非真缺口**——多出的代码恰因质量差被排除。若将来要收 `HSCI`，须先给日K同步加**陈旧检测**（最新一根日期距今天过远 → 记 `no_coverage` 而非 `ok`），否则陈旧数据会污染图表。依据已同步钉进 `plugins/sina/hk_index.py` 白名单注释。
+🔴 `HSCI`/`HSMI`/`HSCASI` 走新浪**另一套降级馈送**（name=英文代码、volume 带小数、`amount=0`、无 52 周高低），与白名单 27 只的正规馈送（中文名、整数 volume、真实 amount）不同。**结论：「指数覆盖扩充」非真缺口**——多出的代码恰因质量差被排除。依据已同步钉进 `plugins/sina/hk_index.py` 白名单注释。
+
+**陈旧闸已实现（2026-11-27）**：`index_sync_hk.iter_hk_index_daily_frames` 对**非空帧**追加最新一根日期判定——距参考日超 `HK_INDEX_STALE_DAYS`（30 天，港股指数逐日交易、最长合法缺口周末+假期簇约 10 天，3 倍余量防误报）→ 折叠进 `no_coverage`（空帧不入库、不算失败）并记 WARNING（区别于真无覆盖的 INFO）。参考日经 `today` 参数可注入、`_reference_today()` 测试缝钉死时钟（避免固定样本随真实时间漂移翻红）。`test_stale_daily_folds_into_no_coverage` 等 5 测试钉死边界（29 天内 OK / 31 天无覆盖 / 混批只写新鲜）。即便将来收 `HSCI` 或某白名单指数停更，也不会用陈旧数据冒充当前图表。
 
 ## 12. 财务概况
 
