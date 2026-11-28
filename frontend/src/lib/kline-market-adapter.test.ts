@@ -82,7 +82,7 @@ describe('query key: 两个市场前缀互斥, 跨市场不得沿用缓存', () 
 describe('queryFn: 各打各的端点, 参数如实透传', () => {
   it('A 股 → api.klineDaily', async () => {
     await cn.dailyQueryOptions('600519.SH', RANGE).queryFn()
-    expect(mocks.klineDaily).toHaveBeenCalledWith('600519.SH', undefined, RANGE, undefined)
+    expect(mocks.klineDaily).toHaveBeenCalledWith('600519.SH', undefined, RANGE, undefined, undefined)
     expect(mocks.hkDaily).not.toHaveBeenCalled()
   })
 

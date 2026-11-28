@@ -3,8 +3,8 @@ import { useMutation, useQueryClient } from '@tanstack/react-query'
 import {
 	Save, Loader2, Check, Wifi, Eye, EyeOff, AlertCircle, SlidersHorizontal,
 	Shuffle, ExternalLink, Trash2, FileCog, RefreshCw,
-	Terminal, ChevronDown, Sparkles, Waves, Cloud, Gem, Moon, Layers,
-	Plus, CheckCircle2, Zap, X,
+	Terminal, ChevronDown, Sparkles, Waves, Cloud, Gem, Layers,
+	Plus, CheckCircle2, Zap, X, Copy,
 } from 'lucide-react'
 import { useSettings, usePreferences } from '@/lib/useSharedQueries'
 import { api, type AiKeyHealthEvent, type AiModelCapabilities, type AiProfile, type SettingsState, type SponsorModelItem } from '@/lib/api'
@@ -156,6 +156,34 @@ const presetMeta = (p: AiPreset) => {
 	}
 }
 
+/** Modelflare 优惠码: 点击一键复制, 保持 code 节点纯文本便于选中与测试。 */
+function ModelflareCoupon({ code }: { code: string }) {
+  const [copied, setCopied] = useState(false)
+  const handleCopy = async () => {
+    if (await copyText(code)) {
+      setCopied(true)
+      window.setTimeout(() => setCopied(false), 1800)
+    }
+  }
+  return (
+    <span className="mt-2 inline-flex flex-wrap items-center gap-x-2 gap-y-1">
+      <span className="font-medium text-foreground/80">优惠码</span>
+      <button
+        type="button"
+        onClick={handleCopy}
+        title="点击复制优惠码"
+        className="inline-flex items-center gap-1.5 rounded-md border border-amber-500/25 bg-amber-500/10 px-2 py-0.5 transition-colors hover:border-amber-500/45 hover:bg-amber-500/15"
+      >
+        <code className="max-w-full select-all break-all font-mono text-[11px] text-amber-600 dark:text-amber-400">{code}</code>
+        {copied
+          ? <Check className="h-3 w-3 shrink-0 text-bear" />
+          : <Copy className="h-3 w-3 shrink-0 text-amber-600/70 dark:text-amber-400/70" />}
+      </button>
+      <span className="text-[11px] text-muted">{copied ? '已复制' : '每位用户限用一次'}</span>
+    </span>
+  )
+}
+
 /** RunningHub 预设描述: 折扣区间取自实时模型定价; 取不到时回退到集中的兜底文案。 */
 function RunningHubIntro() {
 	const items = useSponsorModelItems()
@@ -198,14 +226,10 @@ const PRESETS: AiPreset[] = [
 			<>
 				本项目赞助商 · OpenAI 兼容接口，支持 GPT、Claude、Gemini、Grok 等模型。请在支持目标模型的分组下创建 API Key。
 				<span className="mt-1 block">
-					单笔充值满 US$20 解锁 <strong className="font-medium text-amber-600 dark:text-amber-400">GPT 0.015x</strong> 分组，满 US$50 解锁 <strong className="font-medium text-amber-600 dark:text-amber-400">Claude 0.03x</strong> 分组。
+					单笔充值满 US$20 解锁 <strong className="font-medium text-amber-600 dark:text-amber-400">GPT 0.015x</strong> 分组，满 US$50 解锁 <strong className="font-medium text-amber-600 dark:text-amber-400">Claude 0.1x</strong> 分组。
 					指定 OpenAI 分组提供 <strong className="font-medium text-amber-600 dark:text-amber-400">65% / 75% / 85%</strong> 每日缓存命中率保障。
 				</span>
-				<span className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1">
-					<span className="font-medium">优惠码</span>
-					<code className="max-w-full select-all break-all rounded bg-amber-400/15 px-1.5 py-0.5 font-mono text-amber-600 dark:text-amber-400">f1cc942c2f674f568106bb244f0f1ac0</code>
-					<span className="text-muted">每位用户限用一次</span>
-				</span>
+				<ModelflareCoupon code="f1cc942c2f674f568106bb244f0f1ac0" />
 			</>
 		),
 		icon: Layers,
@@ -221,6 +245,18 @@ const PRESETS: AiPreset[] = [
 		hostHints: ['runninghub'],
 		icon: Sparkles,
 		description: <RunningHubIntro />
+	},
+	{
+		label: 'x6.ai',
+		url: 'https://api.x6.ai/v1',
+		model: 'openai/gpt-6.2-sol-discount',
+		protocol: 'chat_completions',
+		website: 'https://console.x6.ai/register?code=tuSkEebA',
+		websiteLabel: '专属链接注册 · 领 8 折、9 折优惠券',
+		sponsor: true,
+		hostHints: ['x6.ai'],
+		description: '合作伙伴 · 一个 API Key 通过 OpenAI 兼容接口接入 Claude、GPT、Gemini、Grok 等模型。请填写 x6.ai API Key，并按 Key 的可用范围选择模型。',
+		icon: Zap
 	},
 	{
 		label: 'DeepSeek',
@@ -253,14 +289,15 @@ const PRESETS: AiPreset[] = [
 		icon: Gem
 	},
 	{
-		label: 'Kimi',
-		url: 'https://api.moonshot.cn/v1',
-		model: 'kimi-k2.7-code',
-		website: 'https://platform.moonshot.cn/',
-		websiteLabel: 'platform.moonshot.cn',
-		hostHints: ['moonshot'],
-		description: '月之暗面 Moonshot 官方 OpenAI 兼容接口，支持超长上下文。',
-		icon: Moon
+		label: 'OpenDesign Go',
+		url: 'https://amr-link.open-design.ai/v1',
+		model: 'deepseek-v4.1-flash',
+		protocol: 'chat_completions',
+		website: 'https://go.open-design.ai/',
+		websiteLabel: 'go.open-design.ai',
+		hostHints: ['open-design'],
+		description: 'OpenDesign Go OpenAI 兼容接口，支持 DeepSeek 等主流语言模型，接口地址已预设。',
+		icon: Layers
 	},
 	{
 		label: 'Codex CLI',
@@ -940,7 +977,7 @@ export function SettingsAIPanel({ highlight }: { highlight?: string } = {}) {
 						<div className="min-w-0 flex-1">
 							<div className="flex items-center gap-2.5">
 								<Sparkles className="h-4 w-4 shrink-0 text-secondary" />
-								<h2 className="text-sm font-medium text-foreground">AI 服务</h2>
+								<h2 className="text-sm font-medium text-foreground">AI 设置</h2>
 							</div>
 							<div className="mt-2 flex items-center gap-2">
 								<span className={`h-1.5 w-1.5 shrink-0 rounded-full ${configured ? 'bg-bear' : 'bg-warning'}`} />

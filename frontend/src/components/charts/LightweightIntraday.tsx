@@ -26,6 +26,7 @@ export interface LightweightIntradayProps {
 	prevClose?: number
 	dailySummary?: DailySummary
 	height?: number
+	reservedBottomSpace?: number
 	priceLimit?: PriceLimitInfo
 	showLimitLines?: boolean
 	showAvgLine?: boolean
@@ -56,7 +57,8 @@ export function LightweightIntraday({
 	customIndicatorValues,
 	alignedLayout = false,
 	mainTimeAxis = false,
-	indicatorControls
+	indicatorControls,
+	reservedBottomSpace
 }: LightweightIntradayProps) {
 	const [yMode, setYMode] = useState<'adaptive' | 'limit'>('adaptive')
 	const precision = pricePrecision(assetType)
@@ -235,7 +237,7 @@ export function LightweightIntraday({
 				{supplied && <span className="ml-auto text-muted">{[...model.points.values()].length} 分钟</span>}
 			</div>
 		</div>
-		<FinancialPlot scope={scope} series={plotSeries} height={plotHeight} paneHeights={paneHeights} lockPaneHeights={alignedLayout} mainTimeAxis={mainTimeAxis}
+		<FinancialPlot scope={scope} series={plotSeries} height={plotHeight} reservedBottomSpace={reservedBottomSpace} paneHeights={paneHeights} lockPaneHeights={alignedLayout} mainTimeAxis={mainTimeAxis}
 			visibleBars="all" intraday annotations={annotations} paneTitles={paneTitles} paneReadouts={paneReadouts} paneDrawings={paneDrawings} pricePrecision={precision}
 			currentPrice={currentPrice ?? model.latest?.row.close} onPriceDoubleClick={onPriceDoubleClick}
 			onHover={time => {

@@ -76,7 +76,8 @@ export function LightweightDaily({
 	customIndicatorValues,
 	customVolumeCompare,
 	alignedLayout = false,
-	mainTimeAxis = false
+	mainTimeAxis = false,
+	reservedBottomSpace
 }: DailyChartProps) {
 	const rows = useMemo(() => validDailyRows(data), [data])
 	const precision = pricePrecision(assetType)
@@ -252,7 +253,7 @@ export function LightweightDaily({
 						<span className="text-secondary">至今 <span style={{ color: rows.at(-1)!.close >= previous.close ? C.up : C.down }}>{fmtPct(rows.at(-1)!.close / previous.close - 1)}</span> · 周期 {rows.length - index}</span>}
 				</div>
 			</div>}
-		<FinancialPlot scope={scope} series={model} height={plotHeight} paneHeights={paneHeights} pricePrecision={precision} lockPaneHeights={alignedLayout} mainTimeAxis={mainTimeAxis}
+		<FinancialPlot scope={scope} series={model} height={plotHeight} reservedBottomSpace={reservedBottomSpace} paneHeights={paneHeights} pricePrecision={precision} lockPaneHeights={alignedLayout} mainTimeAxis={mainTimeAxis}
 			markers={chartMarkers} annotations={annotations} volumeLabels={volumeLabels} paneLabels={paneLabels} paneTitles={paneTitles} paneReadouts={paneReadouts} paneDrawings={paneDrawings}
 			linkedPrice={linkedPrice} visibleBars={visibleBars} currentPrice={rows.at(-1)?.close}
 			onHover={time => setHover(time ? {
