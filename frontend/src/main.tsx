@@ -1,20 +1,20 @@
 import React from 'react'
 import ReactDOM from 'react-dom/client'
-import { RouterProvider } from 'react-router-dom'
-import { QueryClient, QueryCache } from '@tanstack/react-query'
-import { PersistQueryClientProvider } from '@tanstack/react-query-persist-client'
-import { initializeFrontendExtensions } from './extensions/bootstrap'
-import { installTspExtBridge, loadRuntimePageExtensions } from './extensions/runtime'
-import { stockPreviewUi } from './lib/stockPreviewStore'
-import { api, ApiError } from './lib/api'
-import { retryDelay } from './lib/refreshPolicy'
-import { QK } from './lib/queryKeys'
-import { cn } from './lib/cn'
+import {RouterProvider} from 'react-router-dom'
+import {QueryClient, QueryCache} from '@tanstack/react-query'
+import {PersistQueryClientProvider} from '@tanstack/react-query-persist-client'
+import {initializeFrontendExtensions} from './extensions/bootstrap'
+import {installTspExtBridge, loadRuntimePageExtensions} from './extensions/runtime'
+import {stockPreviewUi} from './lib/stockPreviewStore'
+import {api, ApiError} from './lib/api'
+import {retryDelay} from './lib/refreshPolicy'
+import {QK} from './lib/queryKeys'
+import {cn} from './lib/cn'
 import * as format from './lib/format'
-import { createAppPersister, shouldPersistQuery, PERSIST_BUSTER } from './lib/queryPersist'
-import { hydrateUiPrefs } from './lib/uiPrefs'
-import { applyPageZoom, getPageZoom } from './lib/pageZoom'
-import { applyTheme, getTheme } from './lib/theme'
+import {createAppPersister, shouldPersistQuery, PERSIST_BUSTER} from './lib/queryPersist'
+import {hydrateUiPrefs} from './lib/uiPrefs'
+import {applyPageZoom, getPageZoom} from './lib/pageZoom'
+import {applyTheme, getTheme} from './lib/theme'
 // 字体自托管 (@fontsource): 替代 rsms.me / Google Fonts 渲染阻塞外链,
 // 内网/离线部署不再白屏等字体。权重覆盖 tailwind 全部用量 (300-900)。
 import '@fontsource/inter/300.css'
@@ -34,21 +34,21 @@ import './index.css'
 // 排除 /login 自身的请求, 避免登录页请求失败又跳登录形成死循环。
 // 仅识别真实 401/未初始化认证错误, 避免错误信息里包含股票代码 (如 600401.SH) 触发误登出。
 const _isAuthRedirectError = (err: unknown): boolean => {
-  if (err instanceof ApiError) {
-    if (err.status === 401) return true
-    if (err.status === 403 && (err.message.includes('尚未初始化访问密码') || err.message.includes('NOT_INITIALIZED'))) {
-      return true
-    }
-    return false
-  }
-  if (!(err instanceof Error)) return false
-  const msg = err.message || ''
-  return (
-    msg.includes('未登录')
-    || msg.includes('会话已过期')
-    || msg.includes('尚未初始化访问密码')
-    || msg.includes('NOT_INITIALIZED')
-  )
+	if (err instanceof ApiError) {
+		if (err.status === 401) return true
+		if (err.status === 403 && (err.message.includes('尚未初始化访问密码') || err.message.includes('NOT_INITIALIZED'))) {
+			return true
+		}
+		return false
+	}
+	if (!(err instanceof Error)) return false
+	const msg = err.message || ''
+	return (
+		msg.includes('未登录')
+		|| msg.includes('会话已过期')
+		|| msg.includes('尚未初始化访问密码')
+		|| msg.includes('NOT_INITIALIZED')
+	)
 }
 
 const _redirectToLogin = (() => {
@@ -92,10 +92,10 @@ async function bootstrap() {
 	})
 	await initializeFrontendExtensions()
 	// 页面插件能力桥: 共享 api/QK/cn/format 和宿主 UI 操作，不复制弹窗状态。
-	installTspExtBridge({ api, QK, cn, format, ui: stockPreviewUi })
+	installTspExtBridge({api, QK, cn, format, ui: stockPreviewUi})
 	// 运行时页面插件: 必须在 router 模块求值(finalize + 建路由表)之前挂载
 	await loadRuntimePageExtensions()
-	const { router } = await import('./router')
+	const {router} = await import('./router')
 	ReactDOM.createRoot(document.getElementById('root')!).render(
 		<React.StrictMode>
 			<PersistQueryClientProvider
@@ -105,10 +105,10 @@ async function bootstrap() {
 					buster: PERSIST_BUSTER,
 					// 恢复超过 1 天的缓存直接丢弃 (慢变族一天内必然后台刷新过)
 					maxAge: 24 * 60 * 60 * 1000,
-					dehydrateOptions: { shouldDehydrateQuery: shouldPersistQuery },
+					dehydrateOptions: {shouldDehydrateQuery: shouldPersistQuery},
 				}}
 			>
-				<RouterProvider router={router} />
+				<RouterProvider router={router}/>
 			</PersistQueryClientProvider>
 		</React.StrictMode>,
 	)

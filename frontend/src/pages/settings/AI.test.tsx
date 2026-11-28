@@ -246,7 +246,7 @@ it('offers the x6.ai preset and keeps an existing Kimi configuration available u
   expect(baseUrl.value).toBe('https://api.x6.ai/v1')
   expect(host.querySelector('a[href="https://console.x6.ai/register?code=tuSkEebA"]')?.textContent).toContain('8 折、9 折')
   await click('测试连接')
-  expect(fetcher).not.toHaveBeenCalled()
+  expect(aiCalls(fetcher)).toHaveLength(0)
 
   const keyInput = host.querySelector<HTMLInputElement>('input[type="password"]')!
   await act(async () => {
@@ -255,10 +255,10 @@ it('offers the x6.ai preset and keeps an existing Kimi configuration available u
   })
   await click('测试连接')
 
-  expect(fetcher).toHaveBeenCalledTimes(1)
-  const [url, init] = fetcher.mock.calls[0]
+  expect(aiCalls(fetcher)).toHaveLength(1)
+  const [url, init] = aiCalls(fetcher)[0]
   expect(url).toBe('/api/settings/ai/test')
-  expect(JSON.parse(init.body)).toEqual({
+  expect(bodyOf(init)).toEqual({
     provider: 'openai_compat', protocol: 'chat_completions', base_url: 'https://api.x6.ai/v1',
     model: 'openai/gpt-6.2-sol-discount', api_key: 'test-x6-key',
   })
@@ -290,10 +290,10 @@ it('offers the OpenDesign Go preset with prefilled Chat Completions endpoint and
   })
   await click('测试连接')
 
-  expect(fetcher).toHaveBeenCalledTimes(1)
-  const [url, init] = fetcher.mock.calls[0]
+  expect(aiCalls(fetcher)).toHaveLength(1)
+  const [url, init] = aiCalls(fetcher)[0]
   expect(url).toBe('/api/settings/ai/test')
-  expect(JSON.parse(init.body)).toEqual({
+  expect(bodyOf(init)).toEqual({
     provider: 'openai_compat', protocol: 'chat_completions', base_url: 'https://amr-link.open-design.ai/v1',
     model: 'deepseek-v4.1-flash', api_key: 'test-opendesign-key',
   })

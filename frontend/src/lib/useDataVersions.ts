@@ -1,8 +1,8 @@
-import {useEffect, useRef} from 'react'
-import {useQuery, useQueryClient} from '@tanstack/react-query'
-import {api} from './api'
-import {DAILY_DATA_QUERY_PREFIXES, MINUTE_DATA_QUERY_PREFIXES, QK} from './queryKeys'
-import {useDocumentVisible} from './refreshPolicy'
+import { useEffect, useRef } from 'react'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { api } from './api'
+import { DAILY_DATA_QUERY_PREFIXES, MINUTE_DATA_QUERY_PREFIXES, QK } from './queryKeys'
+import { useDocumentVisible } from './refreshPolicy'
 
 /** SSE 通知与低频只读版本校准共用出口，行情关闭时仍接收补齐结果。 */
 export function useDataVersions() {
