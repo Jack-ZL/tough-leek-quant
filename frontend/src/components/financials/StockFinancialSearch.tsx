@@ -3,7 +3,9 @@ import { useQuery } from '@tanstack/react-query'
 import { motion, AnimatePresence } from 'framer-motion'
 import { Search, Loader2 } from 'lucide-react'
 import { api } from '@/lib/api'
-import { type Market } from '@/lib/market'
+import { MARKETS, type Market } from '@/lib/market'
+import { marketContent } from '@/lib/marketContent'
+import { setMarket } from '@/lib/marketStore'
 import { cn } from '@/lib/cn'
 import { QK } from '@/lib/queryKeys'
 import { boardTag } from '@/components/stock-table/primitives'
@@ -46,6 +48,26 @@ export function StockFinancialSearch({ onSelect, assetTypes, market, placeholder
 	})
 
 	const results = search.data?.results ?? []
+
+	// 跨市场落空引导: 当前市场搜空时, 用同一关键词探另一市场维表, 命中则提示切换。
+	// 🔴 仅在显式传 market 时启用 —— 不传 market 的旧调用方(如 tivelo SnapshotForm)
+	// 行为不变。queryKey 复用 instrumentSearch: 用户点切换后主查询直接命中这份缓存,
+	// 结果即刻出现。文案取 marketContent 的 label 表, 组件不写市场分支。
+	const other = market ? MARKETS.find(m => m !== market) : undefined
+	const cross = useQuery({
+		queryKey: QK.instrumentSearch(query, assetTypes ?? 'stock', other),
+		queryFn: () => api.instrumentSearch(query, 3, assetTypes, other),
+		enabled: !!other && open && query.trim().length > 0 && search.isSuccess && results.length === 0,
+		staleTime: 30_000,
+	})
+	const crossHit = cross.data?.results?.[0]
+
+	function handleSwitchMarket() {
+		if (!other) return
+		setMarket(other)
+		setActiveIdx(-1)
+		// 保留关键词与下拉: 市场切换后主查询按新 key 重搜(命中上面的探测缓存)
+	}
 
 	// 外部点击关闭下拉
 	useEffect(() => {
@@ -131,6 +153,18 @@ export function StockFinancialSearch({ onSelect, assetTypes, market, placeholder
 						) : results.length === 0 ? (
 							<div className="px-4 py-6 text-center text-xs text-muted">
 								未找到匹配的股票
+								{other && crossHit && (
+									<div className="mt-2.5 flex flex-col items-center gap-2">
+										<span>「{trimmed}」在{marketContent(other).label}有匹配：{crossHit.name}</span>
+										<button
+											type="button"
+											onClick={handleSwitchMarket}
+											className="px-2.5 py-1 rounded-btn border border-accent/40 bg-accent/10 text-accent text-xs font-medium hover:bg-accent/20 transition-colors"
+										>
+											切换到{marketContent(other).label}搜索
+										</button>
+									</div>
+								)}
 							</div>
 						) : (
 							results.map((r, i) => (

@@ -542,6 +542,48 @@ def test_sync_daily_days_bound_only_applies_when_not_incremental(env, monkeypatc
     assert captured["incremental"] is False
 
 
+def test_sync_daily_explicit_start_overrides_incremental_watermark(env, monkeypatch, tmp_path):
+    """显式 ``start`` 优先于增量水位: 单只同步会把全局水位推到最新, 补历史缺口
+    不钉起点的话增量模式会静默跳过缺口 (实测 2026-11: beg 被推到 11-28, 漏 11-23~26)。"""
+    client, _, _ = env
+    _seed_dim(tmp_path, [_dim("00700.HK", "腾讯控股")])
+
+    seen = {}
+
+    async def fake_submit(repo, quote_service, make_run):
+        seen["run"] = make_run(lambda *a, **k: None)
+        return {"job_id": "j", "reused": False}
+
+    monkeypatch.setattr(hk_api, "_submit_job", fake_submit)
+    captured = {}
+    monkeypatch.setattr(
+        hk_api.kline_sync_hk, "sync_hk_daily",
+        lambda repo, **kw: captured.update(kw) or 0,
+    )
+
+    client.post("/api/hk/sync_daily", json={"start": "2026-11-21"})
+    seen["run"]()
+    assert captured["start"] == dt.date(2026, 11, 21)
+    assert captured["incremental"] is True, "显式起点只覆盖起点, 不改增量标志"
+
+    captured.clear()
+    client.post(
+        "/api/hk/sync_daily",
+        json={"start": "2026-11-21", "days": 30, "incremental": False},
+    )
+    seen["run"]()
+    assert captured["start"] == dt.date(2026, 11, 21), "start 与 days 同传时 start 优先"
+
+
+def test_sync_daily_rejects_future_start(env, tmp_path):
+    """``start`` 晚于今天是调用方 bug: 400, 不起一个必然拉空的任务。"""
+    client, _, _ = env
+    _seed_dim(tmp_path, [_dim("00700.HK", "腾讯控股")])
+    future = (dt.date.today() + dt.timedelta(days=1)).isoformat()
+    r = client.post("/api/hk/sync_daily", json={"start": future})
+    assert r.status_code == 400
+
+
 def test_sync_daily_runs_enriched_stage_by_default(env, monkeypatch, tmp_path):
     """日K 同步后**默认**紧接着重算 enriched, 且用同一份标的清单。
 

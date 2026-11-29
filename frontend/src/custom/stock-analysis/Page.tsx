@@ -13,6 +13,9 @@ import { api, type HkDailyResponse, type KlineDailyResponse } from '@/lib/api'
 import { useLastStock } from '@/lib/useLastStock'
 import { QK } from '@/lib/queryKeys'
 import { symbolMarket } from '@/lib/marketContent'
+import { DEFAULT_MARKET } from '@/lib/market'
+import { useMarket } from '@/lib/marketStore'
+import { STOCK_SEARCH_CONFIG, PRICE_ALERT_SUPPORT } from '@/lib/stock-analysis-market-support'
 import { toast } from '@/components/Toast'
 import {
 	startAnalysis, findTodayReport, useHistoryReports,
@@ -35,6 +38,12 @@ export function StockAnalysis() {
 	const [previewSymbol, setPreviewSymbol] = useState<string | null>(null)
 	const [showPriceAlerts, setShowPriceAlerts] = useState(false)
 	const { last: lastStock, remember: rememberStock } = useLastStock('stock-analysis')
+	// 搜索范围跟全局市场走(港股态搜港股表); 市场差异住适配器表, 组件不写市场分支。
+	const market = useMarket()
+	const search = STOCK_SEARCH_CONFIG[market]
+	// 点位提醒能力跟**标的**的市场走(与看板分派同判据): 切全局市场后「上次查看」
+	// 仍可能恢复另一市场的标的。展示层兜底默认市场仅供渲染, 不进查询参数。
+	const alertSupport = PRICE_ALERT_SUPPORT[symbolMarket(symbol) ?? DEFAULT_MARKET]
 
 	// 进入页面立即加载历史报告(供右侧常驻列表)。store 内部有 historyLoaded 去重, 重复调用安全。
 	useEffect(() => {
@@ -97,7 +106,7 @@ export function StockAnalysis() {
 				{/* 搜索栏 */}
 				<div className="flex items-center gap-3">
 					<div className="w-72">
-						<StockFinancialSearch onSelect={onSelect} assetTypes="stock,index" />
+						<StockFinancialSearch onSelect={onSelect} market={market} assetTypes={search.assetTypes} placeholder={search.placeholder ?? undefined} />
 					</div>
 					{symbol && (
 						<>
@@ -121,8 +130,9 @@ export function StockAnalysis() {
 							</button>
 							<button
 								onClick={() => setShowPriceAlerts(true)}
-								className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-btn border border-sky-400/25 bg-sky-400/[0.08] text-sky-300 text-xs font-medium hover:border-sky-400/40 hover:bg-sky-400/[0.12] transition-all"
-								title="设置价格点位提醒"
+								disabled={!alertSupport.supported}
+								className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-btn border border-sky-400/25 bg-sky-400/[0.08] text-sky-300 text-xs font-medium hover:border-sky-400/40 hover:bg-sky-400/[0.12] transition-all disabled:opacity-40 disabled:cursor-not-allowed"
+								title={alertSupport.hint ?? '设置价格点位提醒'}
 							>
 								<Bell className="h-3.5 w-3.5" />
 								点位提醒
@@ -176,7 +186,7 @@ export function StockAnalysis() {
 				onClose={() => setPreviewSymbol(null)}
 			/>
 
-			{showPriceAlerts && symbol && (
+			{showPriceAlerts && symbol && alertSupport.supported && (
 				<PriceAlertDialog
 					key={symbol}
 					symbol={symbol}

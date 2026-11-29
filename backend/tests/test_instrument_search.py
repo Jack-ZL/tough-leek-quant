@@ -274,3 +274,55 @@ def test_hk_null_name_is_searchable_by_code_only():
 def test_hk_respects_limit():
     rows = _search_hk("0", limit=2)
     assert len(rows) == 2
+
+
+# ===== 人民币双柜台过滤: 8xxxx 无日K/复权覆盖, 搜到即空图 =====
+# 旧维表 (无 is_cny_counter 列) 的 fail-open 由上方全部既有用例原样钉住。
+
+HK_DUAL_COUNTER = pl.DataFrame({
+    "symbol": ["01810.HK", "81810.HK", "00700.HK", "80700.HK"],
+    "code": ["01810", "81810", "00700", "80700"],
+    "name": ["小米集团-W", "小米集团-WR", "腾讯控股", "腾讯控股-R"],
+    "type": ["stock", "stock", "stock", "stock"],
+    "is_cny_counter": [False, True, False, True],
+})
+
+
+def _search_hk_dim(dim: pl.DataFrame, q: str) -> list[dict]:
+    repo = _FakeRepo({"stock": STOCKS}, hk=dim)
+    return search_instruments(
+        _request(repo), q=q, limit=20, asset_types="stock", market="HK"
+    )["results"]
+
+
+def test_hk_cny_counter_excluded_from_name_search():
+    """搜「小米」只出港币柜台 01810 (81810 同名, 选中即空图)。"""
+    assert [r["symbol"] for r in _search_hk_dim(HK_DUAL_COUNTER, "小米")] == ["01810.HK"]
+
+
+def test_hk_cny_counter_excluded_from_code_search():
+    """按人民币柜台代码直搜也不出结果 (与 api/hk.py 维表列表同口径)。"""
+    assert _search_hk_dim(HK_DUAL_COUNTER, "81810") == []
+    assert _search_hk_dim(HK_DUAL_COUNTER, "80700") == []
+
+
+def test_hk_hkd_counter_unaffected_by_filter():
+    assert [r["symbol"] for r in _search_hk_dim(HK_DUAL_COUNTER, "腾讯")] == ["00700.HK"]
+
+
+def test_hk_cny_counter_null_kept_as_regular():
+    """null 视为 False (保留): 标记缺失不得误杀正常港币柜台。"""
+    dim = pl.DataFrame({
+        "symbol": ["00700.HK", "80700.HK"],
+        "code": ["00700", "80700"],
+        "name": ["腾讯控股", "腾讯控股-R"],
+        "type": ["stock", "stock"],
+        "is_cny_counter": [None, True],
+    })
+    assert [r["symbol"] for r in _search_hk_dim(dim, "腾讯")] == ["00700.HK"]
+
+
+def test_hk_all_cny_counters_returns_empty_not_500():
+    """维表只剩人民币柜台时返回空结果而不是抛错。"""
+    dim = HK_DUAL_COUNTER.filter(pl.col("is_cny_counter"))
+    assert _search_hk_dim(dim, "小米") == []

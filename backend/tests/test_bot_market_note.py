@@ -250,6 +250,41 @@ def test_etf_and_index_still_resolve(bot):
   assert bot._resolve_symbol(repo, "上证指数") == "000001.SH"
 
 
+# ===== 2b. 人民币双柜台: 无日K/复权覆盖, 名称解析命中只会产出空报告 =====
+# 刻意把 81810 排在 01810 前面: 不过滤时模糊「小米」会先命中人民币柜台,
+# 用例才真正钉住过滤本身 (而不是靠维表顺序侥幸通过)。
+
+def _hk_dual_counter_frame() -> pl.DataFrame:
+  return pl.DataFrame({
+    "symbol": ["81810.HK", "01810.HK"],
+    "name": ["小米集团-WR", "小米集团-W"],
+    "is_cny_counter": [True, False],
+  })
+
+
+@pytest.mark.parametrize("bot", BOTS, ids=lambda b: b.__name__.rsplit(".", 1)[-1])
+def test_resolve_symbol_skips_cny_counter_on_fuzzy_name(bot):
+  """模糊「小米」只解析到港币柜台 01810 (与搜索端点同口径)。"""
+  repo = _ashare_repo(hk=_hk_dual_counter_frame())
+  assert bot._resolve_symbol(repo, "小米") == "01810.HK"
+
+
+@pytest.mark.parametrize("bot", BOTS, ids=lambda b: b.__name__.rsplit(".", 1)[-1])
+def test_resolve_symbol_exact_cny_counter_name_not_found(bot):
+  """精确「小米集团-WR」也返回未找到 —— 不因名称精确就发空报告。"""
+  repo = _ashare_repo(hk=_hk_dual_counter_frame())
+  assert bot._resolve_symbol(repo, "小米集团-WR") is None
+
+
+@pytest.mark.parametrize("bot", BOTS, ids=lambda b: b.__name__.rsplit(".", 1)[-1])
+def test_candidate_frames_filter_cny_counter(bot):
+  """🔴 直接钉生成器层: _resolve_symbol 的宽 except 会把过滤异常吞成「未找到」,
+  与「正确过滤」在返回值上同形 (同 test_candidate_frames_skip_absent 的立论)。"""
+  repo = _ashare_repo(hk=_hk_dual_counter_frame())
+  frames = list(bot._candidate_name_frames(repo))
+  assert frames[-1]["symbol"].to_list() == ["01810.HK"]
+
+
 # ===== 3. 报告抬头的市场口径行 =====
 
 @pytest.mark.parametrize("bot", BOTS, ids=lambda b: b.__name__.rsplit(".", 1)[-1])

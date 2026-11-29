@@ -53,7 +53,9 @@ router = APIRouter(prefix="/api/hk", tags=["hk"])
 class HkDailySyncRequest(BaseModel):
     """港股日K同步请求。
 
-    ``symbols`` 为空 = 全市场 (维表里的港币柜台)。``days`` 仅在未显式给 ``start``
+    ``symbols`` 为空 = 全市场 (维表里的港币柜台)。``start`` 为显式起点, **优先于
+    增量水位** —— 单只同步会把全局水位推到最新, 补历史缺口必须显式给起点,
+    否则增量模式从水位次日起搜、静默跳过缺口。``days`` 仅在未显式给 ``start``
     且关闭增量时生效, 用于「只回填最近 N 天」的有界同步。
 
     ``enriched`` 默认 **True**: 日K 落库后紧接着重算 ``kline_hk_enriched/``。放在
@@ -63,6 +65,7 @@ class HkDailySyncRequest(BaseModel):
     """
 
     symbols: list[str] | None = None
+    start: date | None = None
     days: int | None = None
     incremental: bool = True
     include_cny_counter: bool = False
@@ -205,9 +208,11 @@ async def sync_hk_daily(request: Request, req: HkDailySyncRequest) -> dict:
                 detail="港股维表为空, 请先调用 POST /api/hk/sync_instruments",
             )
 
-    start = None
-    if not req.incremental and req.days:
+    start = req.start
+    if start is None and not req.incremental and req.days:
         start = date.today() - timedelta(days=req.days)
+    if start is not None and start > date.today():
+        raise HTTPException(status_code=400, detail="start 不能晚于今天")
 
     def make_run(progress):
         def run() -> dict:

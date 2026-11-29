@@ -112,13 +112,19 @@ def _candidate_name_frames(repo):
 
 	港股维表用 getattr 探测: 纯 A 股部署与既有测试的最小 repo 桩都没有
 	``get_hk_instruments``, 不能因为加港股就让它们 AttributeError。
+
+	人民币柜台 (``is_cny_counter``) 无日K/复权覆盖, 名称解析命中只会产出空报告,
+	产出前剔除 (与 api/kline.py:_search_frames_hk 同口径); 旧维表缺该列时原样保留。
 	"""
 	yield repo.get_instruments()
 	yield repo.get_etf_instruments()
 	yield repo.get_instruments_asset("index")
 	get_hk = getattr(repo, "get_hk_instruments", None)
 	if callable(get_hk):
-		yield get_hk()
+		df = get_hk()
+		if df is not None and "is_cny_counter" in df.columns:
+			df = df.filter(~pl.col("is_cny_counter").fill_null(False))
+		yield df
 
 
 def _resolve_symbol(repo, stock_name: str) -> str | None:

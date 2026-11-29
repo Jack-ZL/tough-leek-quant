@@ -279,6 +279,10 @@ def _search_frames_hk(repo, types: list[str]):
     df_t = repo.get_hk_instruments()
     if df_t.is_empty() or "symbol" not in df_t.columns:
         return []
+    # 人民币柜台 (8xxxx, 如 81810.HK) 无日K/复权数据覆盖, 搜到即空图, 与
+    # api/hk.py 维表列表同口径剔除; 旧维表缺该列时原样保留 (fail-open)。
+    if "is_cny_counter" in df_t.columns:
+        df_t = df_t.filter(~pl.col("is_cny_counter").fill_null(False))
     return [
         df_t.with_columns(
             [
