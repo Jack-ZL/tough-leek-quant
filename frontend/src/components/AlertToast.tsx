@@ -11,6 +11,7 @@ import { playNotificationSound } from '@/lib/notificationSound'
 import { speakAlerts } from '@/lib/voiceBroadcast'
 import { usePreferences } from '@/lib/useSharedQueries'
 import { strategyEventMeta, strategyName } from '@/lib/strategyMonitorEvents'
+import { QuoteDelayBadge } from '@/components/QuoteDelayBadge'
 
 /** 通知渠道分发 — 所有副作用渠道在此汇合, 新增渠道只改这里 */
 function dispatchSideEffects(alerts: AlertEvent[]) {
@@ -231,6 +232,8 @@ export function AlertToastContainer() {
 									{/* message 已含「条件摘要 · 现价 · 涨跌幅」(后端生成), 直接展示避免重复 */}
 									{ev.message &&
 										<span className="text-[11px] text-foreground/70 truncate flex-1">{ev.message}</span>}
+									{/* 延时行情标注: 读 SSE 事件自带的 quote_delay_minutes, CN/缺失时不渲染 */}
+									<QuoteDelayBadge minutes={ev.quote_delay_minutes} />
 								</div>
 							)}
 

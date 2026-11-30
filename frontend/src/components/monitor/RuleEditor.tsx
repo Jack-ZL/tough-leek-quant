@@ -43,6 +43,8 @@ import { resolveWatchlistGroupColor } from '@/lib/watchlist-group-colors'
 import { SignalPicker } from '@/components/screener/SignalPicker'
 import { MONITOR_INTRADAY_SIGNAL_OPTIONS } from '@/lib/signals'
 import { usePreferences, useQuoteStatus } from '@/lib/useSharedQueries'
+import { symbolMarket, indexSymbolMarket } from '@/lib/marketContent'
+import { QuoteDelayBadge } from '@/components/QuoteDelayBadge'
 
 interface Props {
 	/** 编辑现有规则;null=新建 */
@@ -119,7 +121,6 @@ const emptyRule = (preset?: Partial<MonitorRule>): MonitorRule => ({
 
 export function RuleEditor({ rule, preset, simple, onClose, onSaved }: Props) {
 	const qc = useQueryClient()
-	const options = useQuery({ queryKey: QK.monitorRuleOptions, queryFn: api.monitorRuleOptions })
 	const { data: prefs } = usePreferences()
 	const { data: quoteStatus } = useQuoteStatus()
 	const quoteInterval = quoteStatus?.interval_s
@@ -156,6 +157,38 @@ export function RuleEditor({ rule, preset, simple, onClose, onSaved }: Props) {
 		}
 		return initial
 	})
+	// 首个标的的市场归属决定服务端选项(HK 仅 price/symbols)。港股指数代码无后缀,
+	// 靠核心指数白名单识别; 无标的时 market=null → 后端默认(CN)口径。
+	const market = symbolMarket(draft.symbols[0]) ?? indexSymbolMarket(draft.symbols[0])
+	const options = useQuery({
+		queryKey: QK.monitorRuleOptions(market ?? undefined),
+		queryFn: () => api.monitorRuleOptions(market ?? undefined),
+	})
+	// 数据驱动纠偏: 新建默认 type/scope 可能不在该市场可用集内(选项已由服务端按
+	// 市场过滤), 仅在失配时修正一次, 组件内不写市场分支。
+	useEffect(() => {
+		const data = options.data
+		if (!data) return
+		setDraft(d => {
+			let next = d
+			if (!data.types.some(t => t.key === d.type)) {
+				const fallback = data.types.find(t => t.key !== 'date')
+				if (fallback) {
+					next = {
+						...next,
+						type: fallback.key as MonitorRule['type'],
+						conditions: next.conditions.length === 0
+							? [{ field: 'close', op: '>=', value: null }]
+							: next.conditions,
+					}
+				}
+			}
+			if (!data.scopes.some(s => s.key === next.scope)) {
+				next = { ...next, scope: 'symbols' }
+			}
+			return next
+		})
+	}, [options.data])
 	const assetType = draft.asset_type ?? 'stock'
 	// 策略列表跟随资产类型: ETF 只列技术类策略。
 	const strategies = useQuery({
@@ -613,7 +646,10 @@ export function RuleEditor({ rule, preset, simple, onClose, onSaved }: Props) {
 		<div className="rounded-card border border-border bg-surface p-5 space-y-4">
 			<div className="flex items-center justify-between gap-3">
 				<div>
-					<h3 className="text-sm font-medium text-foreground">{editing ? '编辑监控规则' : '新建监控规则'}</h3>
+					<div className="flex items-center gap-2">
+						<h3 className="text-sm font-medium text-foreground">{editing ? '编辑监控规则' : '新建监控规则'}</h3>
+						<QuoteDelayBadge minutes={options.data?.quote_delay_minutes} />
+					</div>
 					<p className="mt-1 text-[11px] text-muted">规则标识自动生成,描述为可选。</p>
 				</div>
 				<button onClick={onClose} className="rounded p-1 text-muted hover:bg-elevated hover:text-foreground cursor-pointer">

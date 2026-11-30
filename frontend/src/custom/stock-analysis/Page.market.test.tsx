@@ -3,10 +3,11 @@
 //   1. 🔴 搜索框必须把全局市场传进 StockFinancialSearch —— 不传则缺省 CN,
 //      港股态仍搜 A 股表, 港股永远搜不到 (本页此前唯一的港股断点)。
 //   2. 🔴 港股态 assetTypes 仅 stock: 后端港股搜索无指数帧, 带 index 是假承诺。
-//   3. 🔴 点位提醒按 **symbol 的市场** 闸门: 港股禁用 + 说明 (监控引擎只由 A 股
-//      盘中轮询驱动, 规则存了永不触发 —— 静默失效比明说不支持更误导); A 股照常。
-//      能力跟标的走而不是跟全局市场走: 切市场后「上次查看」可恢复另一市场标的。
-//   4. 🔴 能力表 Record<Market, …> 穷举, 港股 supported 必须显式 false。
+//   3. 🔴 点位提醒按 **symbol 的市场** 闸门: 港股个股已接监控引擎(price 规则,
+//      快照延时由弹窗内徽章标注), 两市场 supported=true; 能力跟标的走而不是跟
+//      全局市场走: 切市场后「上次查看」可恢复另一市场标的。
+//   4. 🔴 能力表 Record<Market, …> 穷举; 港股 keyLevels 必须显式 false
+//      (关键价位是 CN 专属端点, 港股现价由看板日K收盘价供给)。
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
@@ -16,6 +17,7 @@ import { MARKETS } from '@/lib/market'
 const h = vi.hoisted(() => ({
 	searchProps: null as null | Record<string, unknown>,
 	alertDialogSymbols: [] as string[],
+	alertDialogPrices: [] as (number | null)[],
 	reportsList: vi.fn(),
 	klineDaily: vi.fn(),
 	hkDaily: vi.fn(),
@@ -57,8 +59,9 @@ vi.mock('@/components/stock-analysis/AnalysisKChart', () => ({
 vi.mock('@/components/stock-analysis/StockProfilePanel', () => ({ StockProfilePanel: () => null }))
 vi.mock('@/components/StockPreviewDialog', () => ({ StockPreviewDialog: () => null }))
 vi.mock('@/components/stock-analysis/PriceAlertDialog', () => ({
-	PriceAlertDialog: (props: { symbol: string }) => {
+	PriceAlertDialog: (props: { symbol: string; initialCurrentPrice?: number | null }) => {
 		h.alertDialogSymbols.push(props.symbol)
+		h.alertDialogPrices.push(props.initialCurrentPrice ?? null)
 		return <div data-testid="price-alert-dialog" />
 	},
 }))
@@ -81,6 +84,7 @@ beforeEach(() => {
 	setMarket('CN')
 	h.searchProps = null
 	h.alertDialogSymbols = []
+	h.alertDialogPrices = []
 	h.reportsList.mockReset().mockResolvedValue({ reports: [] })
 	h.klineDaily.mockReset().mockResolvedValue({ symbol: '600519.SH', rows: ROWS })
 	h.hkDaily.mockReset().mockResolvedValue({ symbol: '00700.HK', rows: ROWS, empty_reason: null })
@@ -146,14 +150,16 @@ it('港股态: 搜索传 market=HK, 仅搜个股, 占位提示港股口径', asy
 	expect(String(h.searchProps!.placeholder)).toContain('港股')
 })
 
-it('港股标的: 点位提醒禁用并给出原因, 点击不开对话框', async () => {
+it('港股标的: 点位提醒可用(监控引擎已接港股), 点击开对话框并传看板收盘价为现价', async () => {
 	await mount()
 	await click('pick-hk')
-	await settled(() => expect(alertButton().disabled).toBe(true))
-	expect(alertButton().title).toBe(PRICE_ALERT_SUPPORT.HK.hint)
+	await settled(() => expect(alertButton().disabled).toBe(false))
+	expect(alertButton().title).toBe('设置价格点位提醒')
 	await act(async () => { alertButton().dispatchEvent(new MouseEvent('click', { bubbles: true })) })
-	expect(host!.querySelector('[data-testid="price-alert-dialog"]')).toBeNull()
-	expect(h.alertDialogSymbols).toHaveLength(0)
+	await settled(() => expect(host!.querySelector('[data-testid="price-alert-dialog"]')).not.toBeNull())
+	expect(h.alertDialogSymbols).toContain('00700.HK')
+	// HK 无 CN 关键价位端点, 现价基准必须来自看板日K最新收盘(ROWS 末根 close=11)
+	expect(h.alertDialogPrices).toContain(11)
 })
 
 it('A 股标的: 点位提醒照常可用, 点击打开对话框', async () => {
@@ -164,6 +170,7 @@ it('A 股标的: 点位提醒照常可用, 点击打开对话框', async () => {
 	await act(async () => { alertButton().dispatchEvent(new MouseEvent('click', { bubbles: true })) })
 	await settled(() => expect(host!.querySelector('[data-testid="price-alert-dialog"]')).not.toBeNull())
 	expect(h.alertDialogSymbols).toContain('600519.SH')
+	expect(h.alertDialogPrices).toContain(11)
 })
 
 it('提醒能力跟标的市场走, 不跟全局市场走', async () => {
@@ -173,20 +180,24 @@ it('提醒能力跟标的市场走, 不跟全局市场走', async () => {
 	// 全局切到港股, 已选 A 股标的的提醒仍可用
 	await act(async () => { setMarket('HK') })
 	await settled(() => expect(alertButton().disabled).toBe(false))
-	// 换港股标的 → 禁用; 再切回 A 股全局, 港股标的仍禁用
+	// 换港股标的 → 仍可用(能力跟标的走, 港股已接监控引擎); 切回 A 股全局后港股标的照常打开
 	await click('pick-hk')
-	await settled(() => expect(alertButton().disabled).toBe(true))
+	await settled(() => expect(alertButton().disabled).toBe(false))
 	await act(async () => { setMarket('CN') })
-	await settled(() => expect(alertButton().disabled).toBe(true))
+	await settled(() => expect(alertButton().disabled).toBe(false))
+	await act(async () => { alertButton().dispatchEvent(new MouseEvent('click', { bubbles: true })) })
+	await settled(() => expect(h.alertDialogSymbols).toContain('00700.HK'))
 })
 
-it('能力表穷举所有市场, 港股点位提醒显式关闭', () => {
+it('能力表穷举所有市场, 港股点位提醒显式开启但关键价位显式关闭', () => {
 	for (const m of MARKETS) {
 		expect(STOCK_SEARCH_CONFIG[m]).toBeDefined()
 		expect(PRICE_ALERT_SUPPORT[m]).toBeDefined()
 	}
 	expect(PRICE_ALERT_SUPPORT.CN.supported).toBe(true)
-	expect(PRICE_ALERT_SUPPORT.HK.supported).toBe(false)
-	expect(PRICE_ALERT_SUPPORT.HK.hint).toBeTruthy()
+	expect(PRICE_ALERT_SUPPORT.CN.keyLevels).toBe(true)
+	expect(PRICE_ALERT_SUPPORT.HK.supported).toBe(true)
+	expect(PRICE_ALERT_SUPPORT.HK.hint).toBeNull()
+	expect(PRICE_ALERT_SUPPORT.HK.keyLevels).toBe(false)
 	expect(STOCK_SEARCH_CONFIG.HK.assetTypes).not.toContain('index')
 })

@@ -5,6 +5,7 @@ from collections.abc import Collection, Mapping
 from typing import Any
 
 import polars as pl
+from tivelo_backtest.research.scoring import factor_cache_formula
 from tivelo_backtest.research.scoring import scoring_value_expr as research_scoring_value_expr
 
 from app.factors.registry import factor_calculation_order, factor_warmup_bars
@@ -317,7 +318,7 @@ def _materialize_scoring_layer(frame: pl.DataFrame, names: Collection[str]) -> p
         if compiled.frame_transform is None:
             continue
         key = cache_key(
-            str(name), spec.formula_text, spec.version, frame,
+            str(name), factor_cache_formula(spec.formula_text, lang), spec.version, frame,
             spec.inputs | ({"symbol", "date"} & set(frame.columns)),
         )
         if key is not None:

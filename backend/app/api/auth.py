@@ -9,7 +9,8 @@
 
 安全:
   - setup 端点只接受本机回环请求(直连 peer 与 XFF 解析结果都须为回环),
-    内网/公网请求 403。否则同一 Wi-Fi 的设备(或抢先扫到域名的黑客)可
+    内网/公网请求 403; 容器和远程部署通过 AUTH_PASSWORD 预置。
+    否则同一 Wi-Fi 的设备(或抢先扫到域名的黑客)可
     抢先设密码, 反客为主。
   - login 限流: 同一来源 IP 连续失败 5 次, 锁 5 分钟(内存计数)。
   - 会话 token 通过 HttpOnly cookie 下发, 前端无需手动管理。
@@ -113,10 +114,7 @@ def require_management(request: Request) -> None:
     if auth.is_configured():
         if not auth.is_valid_session(request.cookies.get(COOKIE_NAME, "")):
             raise HTTPException(401, "请先登录")
-    elif not _is_loopback_request(request) or not _is_loopback(request.url.hostname or ""):
-        # 🔴 用 _is_loopback_request 而非单看 _client_ip: 后者在「XFF 全是内网 hop」时会
-        # fallback 到 hops[-1], 局域网客户端伪造 `X-Forwarded-For: 127.0.0.1` 即可冒充本机。
-        # 直连 peer 不可伪造, 故要求 peer 与解析结果都是回环; 再叠加 url.hostname 的回环校验。
+    elif not _is_local_setup(request):
         raise HTTPException(403, "请先设置访问密码并登录，或通过本机访问此管理功能")
 
 
@@ -185,6 +183,13 @@ def auth_status(request: Request) -> dict:
     }
 
 
+def _is_local_setup(request: Request) -> bool:
+    # 🔴 用 _is_loopback_request 而非单看 _client_ip: 后者在「XFF 全是内网 hop」时会
+    # fallback 到 hops[-1], 局域网客户端伪造 `X-Forwarded-For: 127.0.0.1` 即可冒充本机。
+    # 直连 peer 不可伪造, 故要求 peer 与解析结果都是回环; 再叠加 url.hostname 的回环校验。
+    return _is_loopback_request(request) and _is_loopback(request.url.hostname or "")
+
+
 @router.post("/setup")
 def setup_password(req: PasswordIn, request: Request) -> dict:
     """首次设置访问密码。仅限本机回环的同源请求(防公网/内网抢占与跨站劫持)。
@@ -197,17 +202,16 @@ def setup_password(req: PasswordIn, request: Request) -> dict:
     # 否则同一 Wi-Fi 的攻击者可抢先设密码接管面板, 或伪造 XFF 冒充本机。
     # 上面的同源校验是上游 v0.4.2 新增的另一维度(防跨站劫持), 与本闸门互补, 两者都保留。
     client_ip = _client_ip(request)
-    if not _is_loopback_request(request):
-        logger.warning("setup rejected from non-loopback ip: %s", client_ip)
+    if not _is_local_setup(request):
+        logger.warning("setup rejected from non-local ip: %s", client_ip)
         raise HTTPException(
             status_code=403,
-            detail="首次设置密码仅允许本机(回环地址)访问,请通过 SSH 隧道或服务器本地浏览器操作",
+            detail="请通过服务器本机回环地址设置密码；Docker 或远程部署请预置 AUTH_PASSWORD",
         )
 
-    if auth.is_configured():
+    if not auth.initialize_password(req.password):
         raise HTTPException(status_code=409, detail="密码已设置,如需修改请登录后使用改密码功能")
 
-    auth.set_password(req.password)
     logger.info("access password set up from %s", client_ip)
     return {"ok": True, "configured": True}
 

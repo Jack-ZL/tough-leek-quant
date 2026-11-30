@@ -7,7 +7,7 @@ export const RESOURCE_INVALIDATE_KEYS = [
 	...STRATEGY_LIBRARY_QUERY_KEYS,
 	QK.resourceCatalog, QK.definitions, QK.customSignals, QK.customSignalsOptions, QK.factorColumns,
 	QK.factorLibrary('all').slice(0, 1), QK.screenerStrategies().slice(0, 1), QK.strategyDetail('').slice(0, 1),
-	QK.screenerCached().slice(0, 1), QK.screener, QK.monitorRuleOptions, QK.watchlist, QK.strategyLinkOptions().slice(0, 1),
+	QK.screenerCached().slice(0, 1), QK.screener, QK.monitorRuleOptions(), QK.watchlist, QK.strategyLinkOptions().slice(0, 1),
 ]
 
 export async function refreshResourceQueries(qc: QueryClient) {

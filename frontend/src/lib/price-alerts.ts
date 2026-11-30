@@ -1,5 +1,8 @@
 import type {MonitorRule} from '@/lib/api'
 import {fmtAssetPrice} from '@/lib/format'
+import type {Market} from '@/lib/market'
+import {symbolMarket} from '@/lib/marketContent'
+import {CHART_COLORS} from '@/lib/lightweight-model'
 
 export type PriceAlertDirection = 'up' | 'down'
 
@@ -52,7 +55,15 @@ export function buildPriceAlertMessage(
 	return `${name || symbol}股价${direction === 'up' ? '上穿' : '下穿'} ${fmtAssetPrice(target, assetType)}`
 }
 
+/** 提醒线颜色与图表涨跌 token 同源; 港股K线沿用同一套红涨绿跌 token, 差异住查表不住分支。 */
+const PRICE_LINE_COLORS: Record<Market, {up: string; down: string}> = {
+	CN: CHART_COLORS,
+	HK: CHART_COLORS,
+}
+
 export function buildMonitorPriceLines(rules: MonitorRule[], symbol: string): MonitorPriceLine[] {
+	// 展示层允许未知市场兜底默认 token(见 lib/market.ts 文件头口径)。
+	const colors = PRICE_LINE_COLORS[symbolMarket(symbol) ?? 'CN']
 	return rules.flatMap(rule => {
 		if (!rule.enabled) return []
 		const alert = parsePointPriceAlert(rule, symbol)
@@ -61,7 +72,7 @@ export function buildMonitorPriceLines(rules: MonitorRule[], symbol: string): Mo
 		return [{
 			value: alert.target,
 			label: `${isUp ? '上穿' : '下穿'} ${fmtAssetPrice(alert.target, rule.asset_type)}`,
-			color: isUp ? '#C74040' : '#2D9B65',
+			color: isUp ? colors.up : colors.down,
 		}]
 	})
 }

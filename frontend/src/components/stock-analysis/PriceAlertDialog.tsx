@@ -15,6 +15,9 @@ import { QK } from '@/lib/queryKeys'
 import { usePreferences } from '@/lib/useSharedQueries'
 import { useDialogBackdrop } from '@/lib/useDialogBackdrop'
 import { fmtAssetPrice, pricePrecision, roundPriceToTick } from '@/lib/format'
+import { symbolMarket } from '@/lib/marketContent'
+import { PRICE_ALERT_SUPPORT } from '@/lib/stock-analysis-market-support'
+import { QuoteDelayBadge } from '@/components/QuoteDelayBadge'
 
 interface Props {
 	symbol: string
@@ -49,11 +52,20 @@ export function PriceAlertDialog({
 	const qc = useQueryClient()
 	const backdrop = useDialogBackdrop(onClose)
 	const { data: prefs } = usePreferences()
+	const market = symbolMarket(symbol)
 	const levelsQuery = useQuery({
 		queryKey: QK.stockLevels(symbol),
 		queryFn: () => api.stockAnalysisLevels(symbol, 250),
-		enabled: assetType === 'stock',
+		// 关键价位是 CN 专属链路; 不支持 keyLevels 的市场(HK)不打 CN 端点,
+		// 现价由调用方经 initialCurrentPrice 传入(分析页看板日K收盘价)。
+		enabled: assetType === 'stock' && (market == null || PRICE_ALERT_SUPPORT[market].keyLevels),
 		staleTime: 60_000,
+	})
+	// 延时标注读服务端权威 quote_delay_minutes(前端不硬编码分钟数)。
+	const optionsQuery = useQuery({
+		queryKey: QK.monitorRuleOptions(market ?? undefined),
+		queryFn: () => api.monitorRuleOptions(market ?? undefined),
+		enabled: market != null,
 	})
 	const rulesQuery = useQuery({ queryKey: QK.monitorRules, queryFn: api.monitorRulesList })
 	const initialTargetValue = initialTarget != null && Number.isFinite(initialTarget) && initialTarget > 0
@@ -230,6 +242,7 @@ export function PriceAlertDialog({
 							<h2 id="price-alert-title" className="text-sm font-semibold text-foreground">点位提醒</h2>
 							<span className="truncate text-xs text-secondary">{name || symbol}</span>
 							<span className="shrink-0 font-mono text-[10px] text-muted">{symbol}</span>
+							<QuoteDelayBadge minutes={optionsQuery.data?.quote_delay_minutes} />
 						</div>
 						<div className="mt-0.5 text-[10px] text-muted">
 							当前价 <span className="font-mono text-foreground">{fmtAssetPrice(currentPrice, assetType)}</span>

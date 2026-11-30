@@ -36,12 +36,14 @@ from pathlib import Path
 
 import polars as pl
 
-from app.market_time import CN_TZ, cn_now, cn_today
+from app.market import Market
+from app.market_time import CN_TZ, cn_now, cn_today, in_continuous_session
 from app.parquet import parquet_glob, scan_daily_parquet
 from app.polars_guard import guarded_collect
 from app.services.index_const import CORE_INDEX_SYMBOLS
 from app.strategy.intraday_signals import IntradaySignalEvaluator
 from app.strategy.monitor import format_alert_quote
+from app.strategy.monitor_rules import _symbol_market
 
 # 告警来源 → 中文标签 (webhook 标题 / 系统通知标题共用)
 SOURCE_LABELS = {
@@ -66,11 +68,24 @@ def _body_with_quote(body: str, ev: dict) -> str:
 
     默认告警的 message 已由引擎拼过引语 (monitor._default_message), 这里仅在正文
     尚未带引语时追加, 避免「现价」出现两遍 (自定义 message 的规则则补上这一句)。
+    延时快照 (ev.quote_delay_minutes>0, 引擎读规则表写入) 在引语后补「延时N分钟」,
+    让 webhook/系统通知与 SSE toast 一样显著标注行情时效; 无引语则不补 (延时描述
+    的是行情, 日期提醒等无行情事件不适用)。
     """
     quote_tail = format_alert_quote(ev.get("price"), ev.get("change_pct"))
-    if not quote_tail or body.endswith(quote_tail):
+    if not quote_tail:
         return body
-    return f"{body} · {quote_tail}"
+    delay = int(ev.get("quote_delay_minutes") or 0)
+    delay_tail = f"延时{delay}分钟" if delay > 0 else ""
+    # 已带完整尾缀 (引语+延时) 则原样返回, 保证重复调用幂等
+    full_tail = f"{quote_tail} · {delay_tail}" if delay_tail else quote_tail
+    if body.endswith(full_tail):
+        return body
+    if not body.endswith(quote_tail):
+        body = f"{body} · {quote_tail}"
+    if delay_tail and delay_tail not in body:
+        body = f"{body} · {delay_tail}"
+    return body
 
 logger = logging.getLogger(__name__)
 
@@ -340,6 +355,11 @@ class QuoteService:
         # 最近一次 final 定版拉取是否取得边界后快照 (None=非 final 拉取)
         self._last_final_confirmed: bool | None = None
         self._holiday_active = False  # 交易日探针当前是否判休市 (日志去重)
+        # 港股监控轮: 独立 last-good 快照缓存 (不写 CN daily/enriched/parquet) +
+        # 懒建共享 SinaClient (港股指数快照源)。
+        self._hk_quote_cache: dict[str, dict] = {}
+        self._hk_quote_fetched_at: float = 0.0
+        self._hk_index_client = None
         # 轮询放量 (volume_delta 规则): 上一轮全市场股票快照的 (累计成交量[手], 累计成交额[元])。
         # 每轮全量快照后更新 (含非连续竞价时段, 保证 13:00 恢复时 prev 是 12:59
         # 而非 11:30); 跨交易日清空; cur < prev (数据源重置) 时丢弃该轮差值。
@@ -814,6 +834,12 @@ class QuoteService:
                                     logger.warning("%s 最终行情同步失败, 将继续重试", label)
                     else:
                         logger.debug("非轮询阶段(%s), 跳过行情轮询", phase)
+                    # 港股监控轮: 独立闸门/独立拉取, 不进 CN 定版语义 (HK 不落 parquet)。
+                    # CN 15:00 收盘后循环仍存活 (0.5s 分片 sleep), HK 15:00-16:00 段照常评估。
+                    try:
+                        self._poll_hk_monitors()
+                    except Exception as e:  # noqa: BLE001
+                        logger.warning("港股监控轮询异常: %s", e)
             except Exception as e:  # noqa: BLE001
                 logger.warning("行情轮询异常: %s", e)
 
@@ -1263,14 +1289,22 @@ class QuoteService:
     # ================================================================
 
     def _collect_monitor_index_symbols(self) -> set[str]:
-        """启用中的指数监控规则标的 (asset_type=index & scope=symbols)。"""
+        """启用中的 CN 指数监控规则标的 (asset_type=index & scope=symbols)。
+
+        HK 指数 (HSI 等) 走独立港股监控轮, 不得混入 CN 指数批量拉取
+        (未知代码会连坐整批失败)。
+        """
         engine = getattr(self._app_state, "monitor_engine", None) if self._app_state else None
         if not engine:
             return set()
         out: set[str] = set()
+        market = Market.CN
         for _r in list(getattr(engine, "rules", {}).values()):
             if _r.get("enabled", True) and _r.get("asset_type") == "index" and _r.get("scope") == "symbols":
-                out.update(s for s in _r.get("symbols", []) if s)
+                out.update(
+                    s for s in _r.get("symbols", [])
+                    if s and _symbol_market(s, "index") in {market}
+                )
         return out
 
     @staticmethod
@@ -1490,6 +1524,113 @@ class QuoteService:
         afternoon = dt_time(13, 0) <= t <= dt_time(15, 0)
         return now.weekday() < 5 and (morning or afternoon)
 
+    # ================================================================
+    # 港股监控轮 (独立于 CN 定版语义: 只服务告警, 不落 parquet)
+    # ================================================================
+
+    def _hk_monitor_gate(self) -> bool:
+        """港股监控闸门: 连续竞价时段 (半日市感知) + 探针明确判定交易日。
+
+        与 CN 行情闸门不同, 探针未知 (None) 在此即拒 —— 告警路径 fail-closed,
+        不做周几近似兜底 (HK 探测链含腾讯港股探针, 见 trading_day)。
+        """
+        if not in_continuous_session(market=Market.HK):
+            return False
+        from app.services import trading_day
+        return trading_day.is_trading_day(market=Market.HK) is True
+
+    def _poll_hk_monitors(self) -> None:
+        """港股监控轮入口: 无 HK 规则零开销; 闸门通过后拉快照并评估。
+
+        date 规则市场无关 (自然日窗口): HK 闸门开时也评估一次, 与 CN 轮共享
+        引擎按天去重缓存 —— CN 休市而 HK 开市的日子日期提醒照常触发。
+        """
+        engine = getattr(self._app_state, "monitor_engine", None) if self._app_state else None
+        if engine is None or engine.rule_count == 0:
+            return
+        stock_symbols = engine.hk_monitor_symbols("stock")
+        index_symbols = engine.hk_monitor_symbols("index")
+        has_date = engine.has_rule_type("date")
+        if not stock_symbols and not index_symbols and not has_date:
+            return
+        if not self._hk_monitor_gate():
+            return
+        if stock_symbols or index_symbols:
+            self._fetch_hk_monitor_quotes(sorted(stock_symbols), sorted(index_symbols), engine)
+        if has_date:
+            try:
+                with self._evaluate_lock:
+                    self._dispatch_rule_events(engine.evaluate_date_rules(), engine)
+            except Exception as e:  # noqa: BLE001
+                logger.warning("港股日期提醒评估失败 (不影响其他告警): %s", e)
+
+    @staticmethod
+    def _hk_quotes_df(records: list[dict]) -> pl.DataFrame:
+        """港股快照 records → 评估 df: last_price→close; 按 timestamp 北京日期
+        过滤旧日停牌快照 (与 _build_daily 同口径; 时间戳缺失的保留)。
+
+        change_pct/amplitude 保持源端小数制 (引擎与 format_alert_quote 同口径),
+        不经指数展示缓存的百分数换算。
+        """
+        if not records:
+            return pl.DataFrame()
+        df = pl.DataFrame(records)
+        if "last_price" in df.columns:
+            df = df.rename({"last_price": "close"})
+        if "timestamp" in df.columns:
+            day_start_ms = int(
+                datetime.combine(cn_today(), dt_time(0, 0), tzinfo=CN_TZ).timestamp() * 1000
+            )
+            df = df.filter(pl.col("timestamp").is_null() | (pl.col("timestamp") >= day_start_ms))
+        return df
+
+    def _fetch_hk_monitor_quotes(
+        self, stock_symbols: list[str], index_symbols: list[str], engine,
+    ) -> None:
+        """拉取港股监控标的快照 (个股腾讯批量 + 指数新浪), 锁外取数、锁内评估。
+
+        源失败显式降级: 记 WARNING 并跳过该部分本轮评估 (last-good 缓存保留,
+        不用陈旧价告警); 结果只写独立 _hk_quote_cache, 不写 CN daily/enriched。
+        """
+        records: list[dict] = []
+        index_records: list[dict] = []
+        if stock_symbols:
+            try:
+                from app.plugins.tencent.client import get_client
+                from app.plugins.tencent.hk_spot import fetch_hk_spot
+                records = fetch_hk_spot(get_client(), stock_symbols)
+            except Exception as e:  # noqa: BLE001
+                logger.warning("港股个股快照拉取失败 (跳过本轮个股评估): %s", e)
+        if index_symbols:
+            try:
+                from app.plugins.sina.client import SinaClient
+                from app.plugins.sina.hk_index import fetch_hk_index_spot
+                if self._hk_index_client is None:
+                    self._hk_index_client = SinaClient()
+                index_records = fetch_hk_index_spot(self._hk_index_client, index_symbols)
+            except Exception as e:  # noqa: BLE001
+                logger.warning("港股指数快照拉取失败 (跳过本轮指数评估): %s", e)
+        if records or index_records:
+            for r in records + index_records:
+                self._hk_quote_cache[str(r["symbol"])] = r
+            self._hk_quote_fetched_at = time.time()
+        stock_df = self._hk_quotes_df(records)
+        index_df = self._hk_quotes_df(index_records)
+        if stock_df.is_empty() and index_df.is_empty():
+            return
+        # 引擎去重状态 (_last_fire/_mark_fire) 无内部锁, 与 CN 轮共用 _evaluate_lock 串行。
+        with self._evaluate_lock:
+            events: list[dict] = []
+            if not stock_df.is_empty():
+                events.extend(engine.evaluate(
+                    stock_df, asset_type="stock", reset_strategy_results=False, market=Market.HK,
+                ))
+            if not index_df.is_empty():
+                events.extend(engine.evaluate(
+                    index_df, asset_type="index", reset_strategy_results=False, market=Market.HK,
+                ))
+            self._dispatch_rule_events(events, engine)
+
     @staticmethod
     def _save_enabled(enabled: bool) -> None:
         from app.services import preferences
@@ -1516,7 +1657,6 @@ class QuoteService:
                 logger.debug("股票快照未就绪(空=%s, 日期=%s), 跳过股票轮",
                              enriched_today.is_empty(), enriched_date)
 
-            all_alerts: list[dict] = []
             rule_events: list[dict] = []
             paper_watch_events: list[dict] = []  # 模拟盘合成规则的沙盒信号 (只喂模拟盘)
             engine = None
@@ -1608,65 +1748,13 @@ class QuoteService:
 
                     paper_watch_events = [ev for ev in rule_events if is_paper_watch_event(ev)]
                     rule_events = [ev for ev in rule_events if not is_paper_watch_event(ev)]
-                    if rule_events:
-                        rule_events = self._format_extension_notifications(rule_events)
-                        # 落盘到 alerts.jsonl
-                        try:
-                            from app.services import alert_store
-                            alert_store.append_many(
-                                self._app_state.repo.store.data_dir, rule_events,
-                            )
-                        except Exception as e:  # noqa: BLE001
-                            logger.warning("告警落盘失败: %s", e)
-                        # 转为 SSE 推送格式 (兼容旧 alert schema)
-                        for ev in rule_events:
-                            alert = {
-                                "source": ev["source"],
-                                "type": ev["type"],
-                                "rule_id": ev.get("rule_id"),
-                                "strategy_id": ev.get("strategy_id") if ev["source"] == "strategy" else None,
-                                "symbol": ev["symbol"],
-                                "name": ev["name"],
-                                "message": ev["message"],
-                                "price": ev["price"],
-                                "change_pct": ev["change_pct"],
-                                "signals": ev["signals"],
-                                "severity": ev.get("severity", "info"),
-                                "conditions": ev.get("conditions") or [],
-                                "logic": ev.get("logic") or "and",
-                            }
-                            for key in (
-                                "sector_kind", "sector_key", "sector_name",
-                                "sector_source_field", "sector_value", "sector_level",
-                                "window_change_pct", "coverage_ratio", "valid_count",
-                                "total_count", "up_count", "down_count", "leader",
-                                "abnormal_window", "abnormal_value", "abnormal_threshold",
-                                "abnormal_closeness", "volume_delta", "volume_delta_span",
-                                "volume_delta_amount",
-                            ):
-                                if key in ev:
-                                    alert[key] = ev[key]
-                            all_alerts.append(alert)
 
             # 策略页实时回显: 不写文件 (实时行情每轮更新 enriched, 写文件会被 read_cache
             # 的 mtime 校验判过期, 反复读不到)。监控引擎本轮已算出的结果存在内存
             # (latest_strategy_results), 由 /api/screener/cached 端点直接叠加读取。
 
-            # 广播到所有 SSE 订阅者 (背压保护在订阅者队列内做)
-            if all_alerts:
-                # 按 symbol 富化行业/概念 ext 字段, 使 toast + 触发记录统一展示板块标签。
-                self._enrich_alerts_ext(all_alerts)
-                self._broadcast_alerts(all_alerts)
-                logger.info("监控评估完成: %d 条通知", len(all_alerts))
-
-                # 系统通知 (可选通道, 由 preferences 开关控制)。
-                # cooldown 去重已在 MonitorRuleEngine 做过, 这里只负责转发。
-                self._maybe_send_system_notifications(all_alerts)
-
-            # Webhook 推送 (飞书等外部 IM, 由规则 webhook_channels 指定渠道)。
-            # 紧随系统通知, 同样静默降级不阻断主流程。
-            if rule_events:
-                self._maybe_send_webhook(rule_events, engine)
+            # 告警统一出口 (CN 与 HK 评估轮共用): 格式化→留痕→SSE→系统通知→webhook。
+            self._dispatch_rule_events(rule_events, engine)
 
             # 模拟盘钩子: 与监控评估同频 —— ① 用同一份实时快照撮合 pending 即时单;
             # ② rule_events 喂给自动跟单规则触发自动下单。逐账户执行 (账户间规则与订单隔离)。
@@ -1707,6 +1795,67 @@ class QuoteService:
 
         except Exception as e:  # noqa: BLE001
             logger.warning("监控评估失败: %s", e)
+
+    def _dispatch_rule_events(self, rule_events: list[dict], engine) -> None:
+        """规则事件统一出口: 扩展格式化 → 留痕 → SSE → 系统通知 → webhook。
+
+        CN 与 HK 评估轮共用同一管道 (同一事件同一出口, 不按市场重复实现)。
+        """
+        if not rule_events:
+            return
+        rule_events = self._format_extension_notifications(rule_events)
+        # 落盘到 alerts.jsonl
+        try:
+            from app.services import alert_store
+            alert_store.append_many(
+                self._app_state.repo.store.data_dir, rule_events,
+            )
+        except Exception as e:  # noqa: BLE001
+            logger.warning("告警落盘失败: %s", e)
+        # 转为 SSE 推送格式 (兼容旧 alert schema)
+        all_alerts: list[dict] = []
+        for ev in rule_events:
+            alert = {
+                "source": ev["source"],
+                "type": ev["type"],
+                "rule_id": ev.get("rule_id"),
+                "strategy_id": ev.get("strategy_id") if ev["source"] == "strategy" else None,
+                "symbol": ev["symbol"],
+                "name": ev["name"],
+                "message": ev["message"],
+                "price": ev["price"],
+                "change_pct": ev["change_pct"],
+                "signals": ev["signals"],
+                "severity": ev.get("severity", "info"),
+                "conditions": ev.get("conditions") or [],
+                "logic": ev.get("logic") or "and",
+            }
+            for key in (
+                "sector_kind", "sector_key", "sector_name",
+                "sector_source_field", "sector_value", "sector_level",
+                "window_change_pct", "coverage_ratio", "valid_count",
+                "total_count", "up_count", "down_count", "leader",
+                "abnormal_window", "abnormal_value", "abnormal_threshold",
+                "abnormal_closeness", "volume_delta", "volume_delta_span",
+                "volume_delta_amount",
+                # 港股延时快照标注 (CN delay=0 事件无此二键, schema 不变)
+                "market", "quote_delay_minutes",
+            ):
+                if key in ev:
+                    alert[key] = ev[key]
+            all_alerts.append(alert)
+        if all_alerts:
+            # 按 symbol 富化行业/概念 ext 字段, 使 toast + 触发记录统一展示板块标签。
+            self._enrich_alerts_ext(all_alerts)
+            # 广播到所有 SSE 订阅者 (背压保护在订阅者队列内做)
+            self._broadcast_alerts(all_alerts)
+            logger.info("监控评估完成: %d 条通知", len(all_alerts))
+            # 系统通知 (可选通道, 由 preferences 开关控制)。
+            # cooldown 去重已在 MonitorRuleEngine 做过, 这里只负责转发。
+            self._maybe_send_system_notifications(all_alerts)
+        # Webhook 推送 (飞书等外部 IM, 由规则 webhook_channels 指定渠道)。
+        # 紧随系统通知, 同样静默降级不阻断主流程。
+        self._maybe_send_webhook(rule_events, engine)
 
     def _format_extension_notifications(self, events: list[dict]) -> list[dict]:
         """Apply optional copy formatters after evaluation and before every output channel."""

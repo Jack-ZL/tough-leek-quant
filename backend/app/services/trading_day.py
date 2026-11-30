@@ -25,9 +25,11 @@
      戳过期不作数, 保守视为未知。
   3. 均不可用 → None: 调用方按周几近似继续。
 
-港股链目前只有第 2 环 (fuyao 无港股日历端点), 且 tickflow 尚无港股实时权限 →
-实际会稳定返回 None, 调用方退回周几近似。这是**预期的安全降级**, 不是缺陷:
-本 PR 只铺多市场骨架, 港股日历接入见 docs/hk-market-plan.md 的 PR2/PR3。
+港股链: tickflow 戳探针 (尚无港股实时权限, 稳定 None) → 腾讯港股快照戳探针
+(``_probe_tencent_hk``, 免 Key 公开接口, 实际产出结论的一环)。腾讯免费快照带
+``rules.quote_delay_minutes`` 分钟延时, 「戳过期不作数」的开盘缓冲窗须顺延同等
+时长 (见该函数 docstring)。两环均不可用 → None, 调用方退回周几近似;
+**告警路径对 None fail-closed** (宁可漏报也不在未知日子误报)。
 
 安全约束:
   - 周末直接返回 False (周几判断零成本, 不打任何请求)。
@@ -45,7 +47,7 @@ import sys
 import threading
 import time
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
@@ -89,7 +91,7 @@ _CACHE = _CACHES[Market.CN]
 _PROBE_CHAIN_NAMES: dict[Market, tuple[str, ...]] = {
     # fuyao 日历端点是 /api/a-share/calendar/trading-days, A 股专属, 不入港股链。
     Market.CN: ("_probe_fuyao", "_probe_tickflow"),
-    Market.HK: ("_probe_tickflow_hk",),
+    Market.HK: ("_probe_tickflow_hk", "_probe_tencent_hk"),
 }
 
 
@@ -166,17 +168,27 @@ def _tickflow_verdict(now: datetime, rules: MarketTradingRules) -> bool | None:
 
         rows = get_client().quotes.get(symbols=list(rules.probe_basket)) or []
         stamps = [r.get("timestamp") for r in rows if isinstance(r, dict)]
-        valid = [int(t) for t in stamps if isinstance(t, (int, float)) and t]
-        if not valid:
-            return None
-        latest_day = datetime.fromtimestamp(max(valid) / 1000, tz=rules.tz).date()
-        if latest_day == now.date():
-            return True
-        if now.time() < rules.stale_buffer_until:
-            return None
-        return False
+        return _stamp_verdict(now, rules, stamps)
     except Exception:  # noqa: BLE001 — 无权限/网络失败按未知处理
         return None
+
+
+def _stamp_verdict(now: datetime, rules: MarketTradingRules, stamps: list) -> bool | None:
+    """快照戳 → 交易日结论 (各行情源探针共用的判据)。
+
+    max(timestamp) 日期 == 今天 ⇔ 交易日 (OR 语义, 任一翻新即可);
+    戳停在上一交易日: 开盘缓冲窗内 → None, 窗后 → False; 无有效戳 → None。
+    戳按 ``rules.tz`` 解释 —— 时区决定戳落到哪一天。
+    """
+    valid = [int(t) for t in stamps if isinstance(t, (int, float)) and t]
+    if not valid:
+        return None
+    latest_day = datetime.fromtimestamp(max(valid) / 1000, tz=rules.tz).date()
+    if latest_day == now.date():
+        return True
+    if now.time() < rules.stale_buffer_until:
+        return None
+    return False
 
 
 def _probe_tickflow(now: datetime) -> bool | None:
@@ -187,10 +199,39 @@ def _probe_tickflow(now: datetime) -> bool | None:
 def _probe_tickflow_hk(now: datetime) -> bool | None:
     """港股 tickflow 戳探针。
 
-    tickflow 目前没有港股实时权限 → 稳定返回 None, 港股退回周几近似。
-    接入港股行情源后此函数无需改动, 自动开始产出结论。
+    tickflow 目前没有港股实时权限 → 稳定返回 None, 落到链尾的腾讯探针。
+    权限开通后此函数无需改动, 自动开始产出结论 (并短路腾讯探针)。
     """
     return _tickflow_verdict(now, rules_for(Market.HK))
+
+
+def _probe_tencent_hk(now: datetime) -> bool | None:
+    """港股腾讯快照戳探针 (链尾, 当前实际产出港股结论的一环)。
+
+    判据与 tickflow 探针同款 (``_stamp_verdict``): 拉 ``rules.probe_basket``
+    一篮流动性票, max(timestamp) 日期 == 今天 ⇔ 交易日。
+
+    ⚠️ 免费快照带 ``rules.quote_delay_minutes`` 分钟延时: 当日首个「今日戳」
+    快照最早在开盘 + 延时后才出现, 因此「戳过期不作数」的缓冲窗必须顺延
+    同等时长 —— 否则交易日里缓冲窗结束到延时结束之间的几分钟会被误判休市
+    (且休市结论缓存 30 分钟, 监控会静默停摆半小时)。
+
+    网络失败 / 熔断 / 无有效戳 → None, 不上抛。
+    """
+    rules = rules_for(Market.HK)
+    try:
+        from app.plugins.tencent.client import get_client
+        from app.plugins.tencent.hk_spot import fetch_hk_spot
+
+        buffered_until = (
+            datetime.combine(now.date(), rules.stale_buffer_until)
+            + timedelta(minutes=rules.quote_delay_minutes)
+        ).time()
+        rows = fetch_hk_spot(get_client(), list(rules.probe_basket))
+        stamps = [r.get("timestamp") for r in rows if isinstance(r, dict)]
+        return _stamp_verdict(now, replace(rules, stale_buffer_until=buffered_until), stamps)
+    except Exception:  # noqa: BLE001 — 探针失败按未知处理, 不上抛
+        return None
 
 
 def is_trading_day(
@@ -199,7 +240,7 @@ def is_trading_day(
     """今天是否该市场交易日。True=交易日, False=确定休市, None=未知 (维持周几近似)。
 
     周末零成本直判; 工作日走该市场的探测链 (A 股: fuyao 日历 → tickflow 时间戳;
-    港股: 仅 tickflow), 结论按 market 分桶、按 TTL 缓存。
+    港股: tickflow → 腾讯快照戳), 结论按 market 分桶、按 TTL 缓存。
     线程安全: 实时行情与分钟增量两个线程共用。
     """
     rules = rules_for(market)

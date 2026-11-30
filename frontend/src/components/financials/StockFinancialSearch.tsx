@@ -117,7 +117,7 @@ export function StockFinancialSearch({ onSelect, assetTypes, market, placeholder
 					id={inputId}
 					ref={inputRef}
 					type="text"
-					placeholder={placeholder ?? '输入股票代码或名称，如 600000 / 浦发'}
+					placeholder={placeholder ?? '输入A股股票代码或名称，如 600000 / 浦发'}
 					value={query}
 					onChange={(e) => {
 						setQuery(e.target.value);

@@ -7,10 +7,12 @@ from __future__ import annotations
 import logging
 from datetime import date
 from pathlib import Path
+from typing import Annotated
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, HTTPException, Query, Request
 from pydantic import BaseModel
 
+from app.market import Market, parse_market, rules_for
 from app.strategy import monitor_rules
 from app.strategy.intraday_signals import INTRADAY_SIGNAL_LABELS, uses_intraday_signals
 
@@ -43,6 +45,13 @@ def _reconcile_index_asset_type(rule: dict, repo) -> dict:
         only = next(iter(types))
         if only in ("index", "etf"):
             rule["asset_type"] = only
+        else:
+            # 港股指数 (HSI 等字母码) 不在 CN instruments 指数库, resolve 兜底
+            # stock → 白名单查表补归属, 否则 rule_market 会把恒指规则误判为 CN。
+            from app.plugins.sina.hk_index import HK_INDEX_WHITELIST
+
+            if all(s in HK_INDEX_WHITELIST for s in symbols):
+                rule["asset_type"] = "index"
     return rule
 
 
@@ -130,8 +139,18 @@ class RuleModel(BaseModel):
 
 # ── 字段选项 ─────────────────────────────────────────────
 @router.get("/options")
-def get_options(request: Request):
-    """返回可选字段、信号列、运算符、枚举,供前端表单使用。"""
+def get_options(
+    request: Request,
+    # Annotated 让默认值是真正的 None (同 api/kline.py:search_instruments):
+    # `market: str | None = Query(None)` 直接调用端点函数时默认值是 Query 对象。
+    market: Annotated[str | None, Query(description="市场 (CN/HK); 缺省 CN")] = None,
+):
+    """返回可选字段、信号列、运算符、枚举,供前端表单使用。
+
+    ``market`` 缺省 CN (既有调用方不传参, 行为不变); 非法值 400 不静默回退。
+    类型/作用域/阈值字段按 monitor_rules 市场注册表过滤 (与 validate 同一判据),
+    并返回 quote_delay_minutes 供前端渲染延时徽章 (港股腾讯快照为延时行情)。
+    """
     from app.indicators.pipeline import ENRICHED_COLUMNS
     from app.services.kline_sync import intraday_monitor_support
     from app.strategy.custom_signals import (
@@ -143,31 +162,46 @@ def get_options(request: Request):
         load_all as load_csg,
     )
 
-    # 阈值字段 (带中文标签)
+    resolved = Market.CN if market is None else parse_market(market)
+    if resolved is None:
+        raise HTTPException(
+            status_code=400,
+            detail=f"未知 market {market!r} (支持: {', '.join(m.value for m in Market)})",
+        )
+
+    # 阈值字段 (带中文标签): 与 validate 同一市场注册表 — CN 走 ALLOWED_FIELDS,
+    # HK 限快照白名单 (指标/涨跌停列没有港股数据源, 放行进表单会产出死规则)。
+    condition_fields = monitor_rules.CONDITION_FIELDS_BY_MARKET[resolved] or ALLOWED_FIELDS
     threshold_fields = [
         {"key": f, "label": ENRICHED_COLUMNS.get(f, f)}
-        for f in sorted(ALLOWED_FIELDS)
+        for f in sorted(condition_fields)
     ]
+    # 信号选项仅对放开 signal 类型的市场给出 (港股无分时/日线信号链路)
+    signals_enabled = "signal" in monitor_rules.TYPES_BY_MARKET[resolved]
     # 盘中信号列 (布尔, 用于 op=truth); 日线信号列已全部定义驱动 → custom_signals
-    builtin_signals = [
-        {"key": key, "label": label}
-        for key, label in INTRADAY_SIGNAL_LABELS.items()
-    ]
+    builtin_signals = (
+        [
+            {"key": key, "label": label}
+            for key, label in INTRADAY_SIGNAL_LABELS.items()
+        ]
+        if signals_enabled else []
+    )
     # 自定义信号列 (csg_ 及携带显式 signal_* 列名的迁移定义)
     custom_sigs = []
-    try:
-        for cs in load_csg(_data_dir(request)):
-            if cs.get("enabled") is not False:
-                custom_sigs.append({
-                    "key": (
-                        intraday_column_name(cs["id"])
-                        if cs.get("timeframe") == "intraday"
-                        else resolve_column(cs)
-                    ),
-                    "label": cs.get("name", cs["id"]),
-                })
-    except Exception:
-        pass
+    if signals_enabled:
+        try:
+            for cs in load_csg(_data_dir(request)):
+                if cs.get("enabled") is not False:
+                    custom_sigs.append({
+                        "key": (
+                            intraday_column_name(cs["id"])
+                            if cs.get("timeframe") == "intraday"
+                            else resolve_column(cs)
+                        ),
+                        "label": cs.get("name", cs["id"]),
+                    })
+        except Exception:
+            pass
 
     sector_service = getattr(request.app.state, "sector_monitor_service", None)
     sector_targets = sector_service.list_targets() if sector_service is not None else {
@@ -178,21 +212,28 @@ def get_options(request: Request):
         "builtin_signals": builtin_signals,
         "custom_signals": custom_sigs,
         "operators": [">", ">=", "<", "<=", "==", "!="],
+        # 类型/作用域按市场注册表过滤 (dict 查表, 与 validate 闸门同源)
         "types": [
-            {"key": "signal", "label": "信号"},
-            {"key": "price", "label": "价格/涨跌"},
-            {"key": "market", "label": "市场异动"},
-            {"key": "strategy", "label": "策略监控"},
-            {"key": "abnormal", "label": "异动监控"},
-            {"key": "sector", "label": "板块监控"},
-            {"key": "volume_delta", "label": "轮询放量"},
-            {"key": "date", "label": "日期提醒"},
+            t for t in [
+                {"key": "signal", "label": "信号"},
+                {"key": "price", "label": "价格/涨跌"},
+                {"key": "market", "label": "市场异动"},
+                {"key": "strategy", "label": "策略监控"},
+                {"key": "abnormal", "label": "异动监控"},
+                {"key": "sector", "label": "板块监控"},
+                {"key": "volume_delta", "label": "轮询放量"},
+                {"key": "date", "label": "日期提醒"},
+            ]
+            if t["key"] in monitor_rules.TYPES_BY_MARKET[resolved]
         ],
         "scopes": [
-            {"key": "symbols", "label": "指定标的"},
-            {"key": "watchlist_group", "label": "自选分组"},
-            {"key": "all", "label": "全市场"},
-            {"key": "sector", "label": "板块"},
+            s for s in [
+                {"key": "symbols", "label": "指定标的"},
+                {"key": "watchlist_group", "label": "自选分组"},
+                {"key": "all", "label": "全市场"},
+                {"key": "sector", "label": "板块"},
+            ]
+            if s["key"] in monitor_rules.SCOPES_BY_MARKET[resolved]
         ],
         "logics": [
             {"key": "and", "label": "全部满足 (AND)"},
@@ -212,6 +253,8 @@ def get_options(request: Request):
             getattr(request.app.state, "capabilities", None),
         ),
         "sector_targets": sector_targets,
+        # 行情延时 (分钟): 读规则表, 前端据此渲染「延时N分钟」徽章 (CN=0 不显示)
+        "quote_delay_minutes": rules_for(resolved).quote_delay_minutes,
     }
 
 

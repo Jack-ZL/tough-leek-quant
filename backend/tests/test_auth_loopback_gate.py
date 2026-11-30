@@ -37,7 +37,8 @@ def test_is_loopback_boundaries():
 def _fake_request(peer: str | None, xff: str | None = None):
     headers = {"x-forwarded-for": xff} if xff else {}
     client = SimpleNamespace(host=peer) if peer else None
-    return SimpleNamespace(client=client, headers=headers)
+    return SimpleNamespace(client=client, headers=headers,
+                           url=SimpleNamespace(hostname="127.0.0.1"))
 
 
 @pytest.mark.parametrize(
@@ -122,7 +123,9 @@ def _call_setup(monkeypatch: pytest.MonkeyPatch, peer: str | None, xff: str | No
 
     monkeypatch.setattr(auth_service, "is_configured", lambda: False)
     set_calls: list[str] = []
-    monkeypatch.setattr(auth_service, "set_password", lambda p: set_calls.append(p))
+    # 上游把 setup 改为原子 initialize_password(已配置时返回 False → 409)
+    monkeypatch.setattr(auth_service, "initialize_password",
+                        lambda p: bool(set_calls.append(p) or True))
 
     request = _fake_request(peer, xff)
     try:

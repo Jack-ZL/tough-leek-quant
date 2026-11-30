@@ -6,6 +6,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { api, type MonitorRule } from '@/lib/api'
 import { buildMonitorPriceLines } from '@/lib/price-alerts'
+import { CHART_COLORS } from '@/lib/lightweight-model'
 import { PriceAlertDialog } from './PriceAlertDialog'
 
 vi.mock('@/lib/useSharedQueries', () => ({ usePreferences: () => ({ data: { webhook_default_channels: [] } }) }))
@@ -23,6 +24,10 @@ beforeEach(() => {
   client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   vi.spyOn(api, 'monitorRulesList').mockResolvedValue({ rules: [rule] })
   vi.spyOn(api, 'stockAnalysisLevels').mockResolvedValue({ close: 0.800, levels: {} } as Awaited<ReturnType<typeof api.stockAnalysisLevels>>)
+  vi.spyOn(api, 'monitorRuleOptions').mockResolvedValue({
+    types: [{ key: 'price', label: '价格' }], scopes: [{ key: 'symbols', label: '指定标的' }],
+    threshold_fields: [], quote_delay_minutes: 0,
+  } as unknown as Awaited<ReturnType<typeof api.monitorRuleOptions>>)
 })
 afterEach(async () => {
   await act(async () => root.unmount())
@@ -69,4 +74,46 @@ it('已有 ETF 价格提醒显示三位, 股票仍为分位输入', async () => 
 it('图中提醒标签使用规则资产类型并保留原始目标价格', () => {
   expect(buildMonitorPriceLines([rule], '159558.SZ')[0]).toMatchObject({ value: 0.828, label: '上穿 0.828' })
   expect(buildMonitorPriceLines([{ ...rule, asset_type: 'stock' }], '159558.SZ')[0]).toMatchObject({ value: 0.828, label: '上穿 0.83' })
+})
+
+async function renderHk() {
+  await act(async () => root.render(<QueryClientProvider client={client}><MemoryRouter>
+    <PriceAlertDialog symbol="00700.HK" name="腾讯控股"
+      initialTarget={420} initialCurrentPrice={400} onClose={() => {}} />
+  </MemoryRouter></QueryClientProvider>))
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 10)) })
+}
+
+it('港股: 不打 CN 关键价位端点, 标注快照延时, 保存为 price/symbols 规则', async () => {
+  vi.spyOn(api, 'monitorRuleOptions').mockResolvedValue({
+    types: [{ key: 'price', label: '价格' }, { key: 'date', label: '日期' }],
+    scopes: [{ key: 'symbols', label: '指定标的' }],
+    threshold_fields: [{ key: 'close', label: '现价' }], quote_delay_minutes: 15,
+  } as unknown as Awaited<ReturnType<typeof api.monitorRuleOptions>>)
+  const save = vi.spyOn(api, 'monitorRuleSave').mockResolvedValue({ ok: true, rule })
+  await renderHk()
+  // 关键价位是 CN 专属端点, 港股弹窗不得调用; 现价来自 initialCurrentPrice。
+  expect(api.stockAnalysisLevels).not.toHaveBeenCalled()
+  expect(api.monitorRuleOptions).toHaveBeenCalledWith('HK')
+  expect(host.textContent).toContain('延时 15 分钟')
+  expect(host.textContent).toContain('400')
+  const create = [...host.querySelectorAll('button')].find(b => b.textContent?.includes('创建提醒'))!
+  expect(create.disabled).toBe(false)
+  await act(async () => create.click())
+  expect(save).toHaveBeenCalledWith(expect.objectContaining({
+    type: 'price', scope: 'symbols', symbols: ['00700.HK'],
+    conditions: [{ field: 'close', op: '>=', value: 420 }],
+  }))
+})
+
+it('A 股实时行情不渲染延时徽章', async () => {
+  await render('stock')
+  expect(host.textContent).not.toContain('延时')
+})
+
+it('港股提醒线颜色与图表涨跌 token 同源', () => {
+  const hkRule = { ...rule, symbols: ['00700.HK'], asset_type: 'stock' } as MonitorRule
+  expect(buildMonitorPriceLines([hkRule], '00700.HK')[0]).toMatchObject({ color: CHART_COLORS.up })
+  const downRule = { ...hkRule, conditions: [{ field: 'close', op: '<=', value: 0.828 }] } as MonitorRule
+  expect(buildMonitorPriceLines([downRule], '00700.HK')[0]).toMatchObject({ color: CHART_COLORS.down })
 })

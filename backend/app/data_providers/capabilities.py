@@ -105,8 +105,9 @@ CAPABILITY_REGISTRY: list[dict] = [
                     "腾讯 qt.gtimg.cn 批量快照(≤300 只/请求, GBK), 归一化在 "
                     "plugins/tencent/hk_spot.py; 东财 push2 集群 IP 级封禁(2026-11 实测)"
                     "故不走东财。🔴 覆盖范围是「按代码列表取实时行情」(自选/详情), "
-                    "尚未接入 quote_service 的全市场轮询与监控引擎; 港股该端点五档恒 0, "
-                    "volume 单位是股不是手, amount 是元不是万元"
+                    "尚未接入 quote_service 的全市场轮询; 监控引擎已接入(个股+恒生指数系"
+                    "白名单, 按规则标的池拉取, 延时快照全链路标注 quote_delay_minutes); "
+                    "港股该端点五档恒 0, volume 单位是股不是手, amount 是元不是万元"
                 ),
             },
         },

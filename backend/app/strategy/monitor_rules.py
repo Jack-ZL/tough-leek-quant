@@ -20,6 +20,7 @@ from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 from app.definitions import JsonDefinitionStore
+from app.market import Market, infer_market
 from app.strategy.custom_signals import ALLOWED_FIELDS
 from app.strategy.intraday_signals import uses_intraday_signals
 
@@ -27,6 +28,34 @@ from app.strategy.intraday_signals import uses_intraday_signals
 ID_RE = re.compile(r"^[a-z0-9_]{1,40}$")
 RULE_TYPES = {"strategy", "signal", "price", "market", "ladder", "sector", "abnormal", "volume_delta", "date"}
 SCOPES = {"symbols", "all", "sector", "watchlist_group"}
+
+# ── 市场注册表 (market → 行为一律 dict 查表, 不做市场字面量比较) ──
+# 港股首版只放开 price (点位/快照数值条件) 与 date (自然日窗口)。
+# strategy/signal/ladder/sector/abnormal/market/volume_delta 依赖 A 股
+# 分钟库/涨跌停语义/全市场快照, 港股链路未就绪前一律 fail-closed。
+TYPES_BY_MARKET: dict[Market, frozenset[str]] = {
+    Market.CN: frozenset(RULE_TYPES),
+    Market.HK: frozenset({"price", "date"}),
+}
+# 港股快照条件字段白名单 = plugins/tencent/hk_spot.py 实际产出的归一化字段
+# (港股指数走 sina/hk_index.py, 同名同口径, 但 turnover_rate 恒 0 → 指数另拒)。
+# 指标列 (ma*/macd_*/rsi_* 等)/涨跌停列/信号列在港股没有数据源,
+# 放行会产出「看起来合法但永不触发」的死规则。
+HK_SNAPSHOT_FIELDS = frozenset({
+    "close", "open", "high", "low", "prev_close",
+    "change_pct", "change_amount", "amplitude",
+    "volume", "amount", "turnover_rate",
+})
+# market → 额外条件字段限制; CN 为 None (无额外限制, 走 ALLOWED_FIELDS)。
+CONDITION_FIELDS_BY_MARKET: dict[Market, frozenset[str] | None] = {
+    Market.CN: None,
+    Market.HK: HK_SNAPSHOT_FIELDS,
+}
+# 港股只支持指定标的: 无全市场快照/自选分组/板块 JOIN 链路。
+SCOPES_BY_MARKET: dict[Market, frozenset[str]] = {
+    Market.CN: frozenset(SCOPES),
+    Market.HK: frozenset({"symbols"}),
+}
 LOGICS = {"and", "or"}
 DIRECTIONS = {"entry", "exit", "both"}
 STRATEGY_NOTIFY_EVENTS = {"buy_signal", "sell_signal", "pool_entry", "pool_exit"}
@@ -104,6 +133,31 @@ def date_rule_in_window(remind_date: str, lead_days: int, today: str) -> bool:
     return start <= today_d <= remind
 
 
+def _symbol_market(symbol: str, asset_type: str) -> Market:
+    """单个标的的市场归属。
+
+    指数代码 (HSI 等字母码) 不匹配港股个股 pattern, infer_market 会兜底 CN,
+    因此指数按港股指数白名单查表; 个股走 infer_market (裸码兜底 CN 是存量兼容)。
+    """
+    if asset_type == "index":
+        from app.plugins.sina.hk_index import HK_INDEX_WHITELIST
+
+        return Market.HK if symbol in HK_INDEX_WHITELIST else Market.CN
+    return infer_market(symbol)
+
+
+def rule_market(rule: dict) -> Market:
+    """规则的市场归属 (引擎分桶 / validate / API options 的唯一判据)。
+
+    空 symbols / 非 symbols 作用域归 CN (全市场/分组/板块目前只有 A 股链路)。
+    混合市场标的由 validate 拒绝, 这里取首个标的的市场。
+    """
+    symbols = [str(s).strip().upper() for s in rule.get("symbols") or [] if s]
+    if not symbols:
+        return Market.CN
+    return _symbol_market(symbols[0], str(rule.get("asset_type") or "stock"))
+
+
 def validate(rule: dict) -> None:
     """校验一条监控规则,非法则抛 ValueError (含中文信息)。"""
     rid = rule.get("id", "")
@@ -114,6 +168,14 @@ def validate(rule: dict) -> None:
     if rule.get("type") not in RULE_TYPES:
         raise ValueError(f"type 必须是 {RULE_TYPES} 之一")
 
+    # ── 市场闸门 (dict 查表): 类型按市场注册表过滤 ──
+    market = rule_market(rule)
+    if rule.get("type") not in TYPES_BY_MARKET[market]:
+        raise ValueError(
+            f"{market.value.upper()} 市场监控仅支持类型 {sorted(TYPES_BY_MARKET[market])} "
+            "(港股无涨跌停/分时/全市场扫描语义, 其余类型暂未放开)"
+        )
+
     # 指数规则: 仅 signal/price + symbols 作用域 + 不含分时信号
     # (指数无涨跌停/策略/封单语义; 无本地分钟K, 分时信号会静默不触发)
     if rule.get("asset_type") == "index":
@@ -123,6 +185,14 @@ def validate(rule: dict) -> None:
             raise ValueError("指数监控仅支持指定标的 (scope=symbols)")
         if uses_intraday_signals(rule):
             raise ValueError("指数无本地分钟K数据, 不支持分时信号条件")
+        # 字母码指数必须在港股指数白名单内 (恒生指数系); CN 指数是数字码
+        # (000001.SH / 399001.SZ / 裸 6 位), 不受此闸门影响。
+        from app.plugins.sina.hk_index import HK_INDEX_WHITELIST
+
+        for s in rule.get("symbols") or []:
+            sym = str(s).strip().upper()
+            if sym not in HK_INDEX_WHITELIST and not sym[:1].isdigit():
+                raise ValueError(f"指数标的 {sym!r} 不在港股指数监控白名单 (恒生指数系)")
 
     # 策略类型: 需要 strategy_id + direction,conditions 可空
     if rule.get("type") == "strategy":
@@ -255,10 +325,24 @@ def validate(rule: dict) -> None:
                 # 布尔信号: field 必须是 signal_/csg_ 前缀
                 if not _is_signal_field(field):
                     raise ValueError(f"第 {i+1} 个条件: op=truth 时 field 必须是信号列 (signal_/csg_ 前缀): {field!r}")
+                if CONDITION_FIELDS_BY_MARKET[market] is not None:
+                    raise ValueError("港股监控不支持信号条件 (无分钟库/涨跌停语义), 请用快照数值条件")
             elif op in OPS:
                 # 阈值比较: field 必须在白名单, 需要 value
                 if field not in ALLOWED_FIELDS:
                     raise ValueError(f"第 {i+1} 个条件: 阈值字段 {field!r} 不在白名单")
+                extra_fields = CONDITION_FIELDS_BY_MARKET[market]
+                if extra_fields is not None and field not in extra_fields:
+                    raise ValueError(
+                        f"第 {i+1} 个条件: 字段 {field!r} 无港股快照数据源 "
+                        f"(仅支持 {sorted(extra_fields)})"
+                    )
+                if (
+                    extra_fields is not None
+                    and rule.get("asset_type") == "index"
+                    and field == "turnover_rate"
+                ):
+                    raise ValueError("港股指数无换手率 (快照恒 0), 该条件永不触发")
                 if not isinstance(c.get("value"), (int, float)):
                     raise ValueError(f"第 {i+1} 个条件: value 必须是数字")
             else:
@@ -267,10 +351,21 @@ def validate(rule: dict) -> None:
     # scope 校验
     if rule.get("scope", "symbols") not in SCOPES:
         raise ValueError(f"scope 必须是 {SCOPES} 之一")
+    if rule.get("scope", "symbols") not in SCOPES_BY_MARKET[market]:
+        raise ValueError(
+            f"{market.value.upper()} 市场监控仅支持作用域 {sorted(SCOPES_BY_MARKET[market])} "
+            "(港股无全市场扫描/自选分组/板块链路)"
+        )
     if rule.get("scope") == "symbols":
         syms = rule.get("symbols")
         if not isinstance(syms, list) or len(syms) == 0:
             raise ValueError("scope=symbols 时 symbols 不能为空")
+        # 一条规则不得混市场: 延时标注/评估轮/数据源都按单一市场走,
+        # 混合列表会让 CN-only 条件对港股标的静默不触发。
+        asset_type = str(rule.get("asset_type") or "stock")
+        markets = {_symbol_market(str(s).strip().upper(), asset_type) for s in syms}
+        if len(markets) > 1:
+            raise ValueError("一条规则不支持混合 A 股与港股标的, 请拆成两条规则")
     if rule.get("scope") == "watchlist_group":
         # 动态绑定自选分组: 评估时实时解析成员 (分组后续增删自动生效)。
         # 分组存在性由 API 层在保存时校验 (strategy 层不依赖 services)。

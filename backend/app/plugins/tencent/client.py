@@ -394,3 +394,22 @@ class TencentClient:
         if not m:
             return 0
         return len([s for s in m.group(1).split("|") if s.strip()])
+
+
+# ---- 进程级共享客户端 (仿 app.tickflow.client.get_client) ----
+_shared_client: TencentClient | None = None
+_shared_lock = threading.Lock()
+
+
+def get_client() -> TencentClient:
+    """长驻消费方 (港股监控轮询 / 交易日探针) 共用的同步客户端。
+
+    限速与熔断状态必须跨调用方共享: 各起实例的话, 熔断只记得自己实例内的
+    失败, 上游限流期间多个消费方仍各自打接口, 会延长封禁。一次性任务
+    (维表/日K同步) 仍自持实例, 不走这里。
+    """
+    global _shared_client
+    with _shared_lock:
+        if _shared_client is None:
+            _shared_client = TencentClient()
+        return _shared_client

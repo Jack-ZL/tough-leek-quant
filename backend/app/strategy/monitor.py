@@ -21,12 +21,13 @@ from typing import Any, Callable
 
 import polars as pl
 
+from app.market import Market, rules_for
 from app.market_time import cn_today
 from app.strategy import config as _strategy_config
 from app.strategy.custom_signals import _OP_BUILDERS  # type: ignore  # 复用运算符构造器
 from app.strategy.custom_signals import signal_names as _custom_signal_names
 from app.strategy.intraday_signals import INTRADAY_SIGNAL_LABELS, uses_intraday_signals
-from app.strategy.monitor_rules import date_rule_in_window
+from app.strategy.monitor_rules import TYPES_BY_MARKET, date_rule_in_window, rule_market
 
 logger = logging.getLogger(__name__)
 
@@ -686,6 +687,26 @@ class MonitorRuleEngine:
                 symbols.update(str(symbol) for symbol in rule.get("symbols", []) if symbol)
         return symbols
 
+    def hk_monitor_symbols(self, asset_type: str) -> set[str]:
+        """启用中的港股行情规则所需标的并集 (date 规则无行情需求, 不计入)。
+
+        供港股监控轮判定拉取需求: 无标的 → 零拉取。按 rule_market 分桶,
+        与 CN 轮互斥 (scope=all/group 规则恒归 CN 桶, 见 rule_market)。
+        """
+        market = Market.HK
+        quote_types = TYPES_BY_MARKET[market] - {"date"}
+        symbols: set[str] = set()
+        for rule in list(self._rules.values()):
+            if (
+                rule.get("enabled", True)
+                and rule.get("asset_type", "stock") == asset_type
+                and rule.get("scope") == "symbols"
+                and rule.get("type") in quote_types
+                and rule_market(rule) in {market}
+            ):
+                symbols.update(str(s) for s in rule.get("symbols", []) if s)
+        return symbols
+
     # ── 评估 ───────────────────────────────────────────
     def has_asset_rules(self, asset_type: str) -> bool:
         """是否存在指定资产类型的 (已启用) 规则。供 quote_service 判断是否需要 ETF 评估轮。"""
@@ -697,7 +718,7 @@ class MonitorRuleEngine:
         )
 
     def evaluate(self, df: pl.DataFrame, asset_type: str = "stock",
-                 reset_strategy_results: bool = True) -> list[dict]:
+                 reset_strategy_results: bool = True, *, market: Market = Market.CN) -> list[dict]:
         """行情更新后评估规则。
 
         按 asset_type 只评估匹配资产类型的规则; ETF 规则应传 ETF enriched 快照。
@@ -708,6 +729,8 @@ class MonitorRuleEngine:
             df: 实时 enriched 数据 (含 signal_/csg_/指标列)
             asset_type: 只评估该资产类型的规则 (默认 stock, 向后兼容)
             reset_strategy_results: 是否重置策略结果缓存 (多轮评估时仅首轮 True)
+            market: 本轮 df 的市场归属。规则按 rule_market 分桶过滤 ——
+                CN scope=all/group 规则不吃 HK df, HK 规则也不进 CN 轮。
         Returns:
             触发的 AlertEvent dict 列表 (含 ts/rule_id/source/type/symbol/...)
         """
@@ -740,6 +763,7 @@ class MonitorRuleEngine:
                     not rule.get("enabled", True)
                     or rule.get("type") != "strategy"
                     or rule.get("asset_type", "stock") != asset_type
+                    or rule_market(rule) not in {market}
                 ):
                     continue
                 sid = rule.get("strategy_id")
@@ -813,6 +837,8 @@ class MonitorRuleEngine:
         # 会触发 "dictionary changed size during iteration", 整轮告警丢失
         for rule_id, rule in list(self._rules.items()):
             if rule.get("asset_type", "stock") != asset_type:
+                continue
+            if rule_market(rule) not in {market}:
                 continue
             if rule.get("type") in ("sector", "abnormal", "date"):
                 # 三者不走行情 DataFrame 评估, 各走 evaluate_sectors / evaluate_abnormal /
@@ -1221,6 +1247,10 @@ class MonitorRuleEngine:
         cooldown = rule.get("cooldown_seconds", 3600)
         severity = rule.get("severity", "info")
         source = rtype
+        # 市场归属与行情延时: delay>0 (如 HK 腾讯快照) 的事件附 market/quote_delay_minutes,
+        # 供 SSE/toast/webhook 显著标注; CN delay=0, 事件保持原 schema 不变。
+        rule_mkt = rule_market(rule)
+        delay_minutes = rules_for(rule_mkt).quote_delay_minutes
 
         events: list[dict] = []
         for ev_type, sym, name, price, pct, hit_sigs in hit_rows:
@@ -1265,6 +1295,9 @@ class MonitorRuleEngine:
                 "conditions": list(rule.get("conditions", [])) if rtype != "strategy" else [],
                 "logic": rule.get("logic", "and") if rtype != "strategy" else "and",
             }
+            if delay_minutes > 0:
+                ev["market"] = rule_mkt.value
+                ev["quote_delay_minutes"] = delay_minutes
             events.append(ev)
             if self._alert_handler:
                 try:

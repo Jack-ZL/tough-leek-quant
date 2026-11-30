@@ -29,15 +29,16 @@ export interface PriceAlertSupport {
 	readonly supported: boolean
 	/** 不支持时给用户的解释(null = 支持, 用按钮缺省 title)。 */
 	readonly hint: string | null
+	/** 关键价位推荐端点(`/api/stock-analysis/levels`)是否覆盖该市场(仅 A 股有)。 */
+	readonly keyLevels: boolean
 }
 
 /**
- * 🔴 港股 `false` 是**事实**而不是保守默认: 规则引擎(`strategy/monitor.py`)只由
- * `quote_service` 的 A 股盘中轮询驱动, 港股没有实时链路 —— 规则能保存但永不触发。
- * 不置 false 就是「静默失效」: 用户设了提醒以为会响, 比明说不支持危险得多。
- * 港股实时链路接通后翻 true 并补测试。
+ * 监控引擎已按市场分桶轮询(`quote_service` 的 CN 实时轮 + HK 腾讯延时快照轮),
+ * 双市场规则都会触发。港股快照是延时行情, 全链路读接口 `quote_delay_minutes`
+ * 标注(见 `QuoteDelayBadge`), 不在前端写死分钟数。
  */
 export const PRICE_ALERT_SUPPORT: Record<Market, PriceAlertSupport> = {
-	CN: { supported: true, hint: null },
-	HK: { supported: false, hint: '港股暂不支持盘中点位提醒:监控引擎仅在 A 股盘中轮询运行,规则保存后也不会触发' },
+	CN: { supported: true, hint: null, keyLevels: true },
+	HK: { supported: true, hint: null, keyLevels: false },
 }

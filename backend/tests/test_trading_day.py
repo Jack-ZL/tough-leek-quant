@@ -9,12 +9,18 @@ tickflow 戳的 OR 语义与开盘缓冲窗、失败/无权限 → None、TTL �
 from __future__ import annotations
 
 import json
-from datetime import date, datetime, time as dt_time, timezone, timedelta, UTC
+from datetime import UTC, date, datetime, timedelta, timezone
+from datetime import time as dt_time
 
 import pytest
 
 from app.market import (
-    CN_RULES, HK_RULES, Market, clear_half_days, half_day_close, rules_for,
+    CN_RULES,
+    HK_RULES,
+    Market,
+    clear_half_days,
+    half_day_close,
+    rules_for,
     trading_total_minutes,
 )
 from app.services import trading_day
@@ -270,7 +276,6 @@ def _minute_service(monkeypatch):
 def test_minute_refresh_gate_returns_holiday(monkeypatch):
     """周几+时段门控放行 (周一盘中) 但探针判休市 → holiday。"""
     svc = _minute_service(monkeypatch)
-    monday_1030 = datetime(2026, 9, 7, 10, 30, tzinfo=CN)
     monkeypatch.setattr(
         "app.services.minute_refresh._in_continuous_session", lambda now=None: True
     )
@@ -290,8 +295,8 @@ def test_minute_refresh_gate_passes_when_trading(monkeypatch):
 # ---- fuyao 日历解析 ----
 
 def test_fuyao_provider_trading_days_conversion(monkeypatch):
-    from app.plugins.fuyao.provider import FuyaoProvider
     from app.plugins.fuyao import provider as fp
+    from app.plugins.fuyao.provider import FuyaoProvider
 
     class _CalClient:
         def trading_days(self):
@@ -778,3 +783,112 @@ class TestLoadHalfDaysConfig:
         assert load_half_days_config(tmp_path) == 1
         assert load_half_days_config(tmp_path) == 1  # 幂等, 不重复累加
         assert half_day_close(Market.HK, date(2026, 12, 24)) == dt_time(12, 0)
+
+
+# ================================================================
+# 港股腾讯快照探针 (链尾: tickflow 无港股权限时实际产出结论的一环)
+#
+# 探针内部是延迟 import, monkeypatch 模块属性即可隔离真实网络。
+# ================================================================
+
+
+def _fake_tencent_spot(monkeypatch, rows):
+    """替换腾讯港股快照拉取, 返回被请求的 symbols (验证篮子归属)。"""
+    import app.plugins.tencent.client as tx_client
+    import app.plugins.tencent.hk_spot as hk_spot_mod
+
+    sink: list[str] = []
+
+    def _fetch(client, symbols):
+        sink.extend(symbols)
+        return rows
+
+    monkeypatch.setattr(hk_spot_mod, "fetch_hk_spot", _fetch)
+    monkeypatch.setattr(tx_client, "get_client", lambda: object())
+    return sink
+
+
+def test_hk_chain_falls_through_to_tencent_when_tickflow_unknown(monkeypatch):
+    """tickflow 无港股权限 (None) → 链尾腾讯探针产出结论, 篮子必须是港股篮子。"""
+    _stub(monkeypatch, "_probe_tickflow_hk", None)
+    stamp = int(MONDAY.timestamp() * 1000)
+    sink = _fake_tencent_spot(monkeypatch, [{"timestamp": stamp}])
+    assert is_trading_day(MONDAY, market=Market.HK) is True
+    assert tuple(sink) == HK_RULES.probe_basket
+
+
+def test_hk_chain_tickflow_verdict_short_circuits_tencent(monkeypatch):
+    """tickflow 已有结论 (权限开通后) → 不再打腾讯, 链序不变。"""
+    import app.plugins.tencent.hk_spot as hk_spot_mod
+
+    _stub(monkeypatch, "_probe_tickflow_hk", True)
+
+    def _boom_fetch(client, symbols):
+        raise AssertionError("tickflow 已有结论, 不应打腾讯")
+
+    monkeypatch.setattr(hk_spot_mod, "fetch_hk_spot", _boom_fetch)
+    assert is_trading_day(MONDAY, market=Market.HK) is True
+
+
+def test_tencent_hk_probe_stale_stamp_after_buffer_is_holiday(monkeypatch):
+    prev = int(datetime(2026, 9, 4, 16, 8, tzinfo=HK_TZ).timestamp() * 1000)
+    _fake_tencent_spot(monkeypatch, [{"timestamp": prev}])
+    after = datetime(2026, 9, 7, 10, 41, tzinfo=HK_TZ)
+    assert trading_day._probe_tencent_hk(after) is False
+
+
+def test_tencent_hk_probe_buffer_shifted_by_quote_delay(monkeypatch):
+    """⭐ 延时源: 「戳过期不作数」缓冲窗必须顺延 quote_delay_minutes。
+
+    免费快照延时 15 分钟时, 当日首个今日戳最早在开盘+延时后出现。
+    9:40 缓冲窗结束到 9:55 之间戳仍停在上一交易日属正常 → 判未知而非休市
+    (误判休市会缓存 30 分钟, 监控静默停摆半小时)。窗口边界取自规则表, 不硬编码。
+    """
+    prev = int(datetime(2026, 9, 4, 16, 8, tzinfo=HK_TZ).timestamp() * 1000)
+    _fake_tencent_spot(monkeypatch, [{"timestamp": prev}])
+    shifted_end = (
+        datetime.combine(MONDAY.date(), HK_RULES.stale_buffer_until)
+        + timedelta(minutes=HK_RULES.quote_delay_minutes)
+    ).replace(tzinfo=HK_TZ)
+    assert trading_day._probe_tencent_hk(shifted_end - timedelta(minutes=1)) is None
+    assert trading_day._probe_tencent_hk(shifted_end + timedelta(minutes=1)) is False
+
+
+def test_tencent_hk_probe_fresh_stamp_is_trading_anytime(monkeypatch):
+    """OR 语义: 任一戳为今日即交易日, 缓冲窗内也直接生效。"""
+    early = datetime(2026, 9, 7, 9, 20, tzinfo=HK_TZ)
+    _fake_tencent_spot(monkeypatch, [{"timestamp": int(early.timestamp() * 1000)}])
+    assert trading_day._probe_tencent_hk(early) is True
+
+
+def test_tencent_hk_probe_interprets_stamp_in_hk_timezone(monkeypatch):
+    """16:30Z = 次日 00:30 HKT: 戳按港股时区解释, 误用 UTC 会错判到前一天。"""
+    utc_stamp = int(datetime(2026, 9, 7, 16, 30, tzinfo=UTC).timestamp() * 1000)
+    _fake_tencent_spot(monkeypatch, [{"timestamp": utc_stamp}])
+    next_day = datetime(2026, 9, 8, 0, 30, tzinfo=HK_TZ)
+    assert trading_day._probe_tencent_hk(next_day) is True
+
+
+def test_tencent_hk_probe_error_or_empty_returns_none(monkeypatch):
+    """网络失败/熔断/空响应/无有效戳 → None (告警路径对 None fail-closed)。"""
+    import app.plugins.tencent.client as tx_client
+    import app.plugins.tencent.hk_spot as hk_spot_mod
+
+    monkeypatch.setattr(tx_client, "get_client", lambda: object())
+
+    def _boom(client, symbols):
+        raise RuntimeError("腾讯接口熔断中")
+
+    monkeypatch.setattr(hk_spot_mod, "fetch_hk_spot", _boom)
+    assert trading_day._probe_tencent_hk(MONDAY) is None
+
+    for rows in ([], [{}], [{"timestamp": None}], [{"timestamp": 0}]):
+        _fake_tencent_spot(monkeypatch, rows)
+        assert trading_day._probe_tencent_hk(MONDAY) is None
+
+
+def test_tencent_get_client_is_shared_singleton():
+    """长驻消费方共用同一 client: 限速/熔断状态跨调用方共享 (仿 tickflow)。"""
+    from app.plugins.tencent import client as tx_client
+
+    assert tx_client.get_client() is tx_client.get_client()

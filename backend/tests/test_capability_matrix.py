@@ -562,9 +562,10 @@ def test_hk_realtime_is_tencent_direct_with_scope_note(monkeypatch):
     ``qt.gtimg.cn`` (归一化在 ``plugins/tencent/hk_spot.py``)。把 source 写回
     eastmoney 会让设置页显示一个当前根本取不到数的源。
 
-    note 非空且提到「未接入全市场轮询」是刻意的硬断言: 港股 realtime 目前只
-    服务「按代码列表取数」(自选/详情), 声明成与 A 股等价的全市场快照会诱导
-    后续代码去调不存在的全市场链路。范围说明被删掉 = 过度声明, 必须被测出来。
+    note 非空且提到「全市场轮询」仍未接入是刻意的硬断言: 港股 realtime 只服务
+    「按代码列表取数」(自选/详情/监控引擎按规则标的池), 声明成与 A 股等价的全市场
+    快照会诱导后续代码去调不存在的全市场链路。范围说明被删掉 = 过度声明, 必须被
+    测出来; 「监控引擎已接入」同样钉住, 防止文案回退成与实现不符的「未接入」。
     """
     _fake_sources(monkeypatch, [])
     row = _by_id(build_capability_matrix(dict(DEFAULT_CURRENT), market="HK"))["realtime"]
@@ -581,6 +582,8 @@ def test_hk_realtime_is_tencent_direct_with_scope_note(monkeypatch):
     assert isinstance(note, str) and note
     assert "hk_spot" in note
     assert "全市场轮询" in note
+    assert "尚未接入 quote_service 的全市场轮询" in note
+    assert "监控引擎已接入" in note
 
 
 def test_hk_depth5_reason_records_zero_five_depth_evidence(monkeypatch):

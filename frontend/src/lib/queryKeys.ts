@@ -317,7 +317,11 @@ export const QK = {
 
 	// Monitor (监控规则 + 触发记录)
 	monitorRules: ['monitor-rules'] as const,
-	monitorRuleOptions: ['monitor-rule-options'] as const,
+	// 🔴 market 进键: 两个市场的可用 types/scopes/threshold_fields 不同(HK 仅 price),
+	// 共用一个 key 会让切市场后渲染上一个市场的选项(串市场)。不传 market 时返回裸前缀
+	// (CN 默认取数键), 同时是 invalidate 的前缀键 —— 一次失效覆盖所有市场。
+	monitorRuleOptions: (market?: Market) =>
+		(market ? ['monitor-rule-options', market] : ['monitor-rule-options']) as readonly string[],
 	lots: ['lots'] as const,
 	lotsKline: (symbols: string) => ['lots-kline', symbols] as const,
 

@@ -2529,6 +2529,8 @@ export interface MonitorRuleOptions {
 		reason: string
 	}
 	sector_targets: Record<SectorKind, SectorMonitorTarget[]>
+	/** 行情延时分钟(后端 `rules_for(market)` 单一权威); CN=0, 港股>0。禁前端写死。 */
+	quote_delay_minutes: number
 }
 
 export interface AlertEvent {
@@ -2560,6 +2562,10 @@ export interface AlertEvent {
 	up_count?: number
 	down_count?: number
 	leader?: { symbol?: string; name?: string; change_pct?: number } | null
+	/** 标的所属市场(后端事件透传); 旧事件可能缺失 */
+	market?: Market
+	/** 行情延时分钟(港股延时快照); CN/旧事件缺失或 0 → 不标注 */
+	quote_delay_minutes?: number | null
 	/** 异动边缘告警 (source=abnormal) 附加字段 */
 	abnormal_window?: string
 	abnormal_value?: number
@@ -7573,8 +7579,8 @@ export const api = {
 	monitorRulesList: () =>
 		request<{ rules: MonitorRule[] }>('/api/monitor-rules'),
 
-	monitorRuleOptions: () =>
-		request<MonitorRuleOptions>('/api/monitor-rules/options'),
+	monitorRuleOptions: (market?: Market) =>
+		request<MonitorRuleOptions>(`/api/monitor-rules/options${market ? `?market=${market}` : ''}`),
 
 	monitorRuleSave: (rule: MonitorRule) =>
 		request<{ ok: boolean; rule: MonitorRule }>('/api/monitor-rules', {

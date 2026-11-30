@@ -129,6 +129,21 @@ export function symbolMarket(symbol: unknown): Market | null {
 }
 
 /**
+ * 指数代码 → 市场。港股指数是源生形(`HSI`), 无交易所后缀可判, 只能靠核心指数
+ * **白名单精确命中**; 认不出返回 `null`, 不猜(与 `symbolMarket` 同族, 过滤/请求层
+ * 不兜底 CN)。A 股核心指数带后缀, `symbolMarket` 已能识别, 调用方按需串联两者。
+ * 非核心指数不在表内, 由调用方按未知市场降级。
+ */
+export function indexSymbolMarket(symbol: unknown): Market | null {
+	if (typeof symbol !== 'string') return null
+	const text = symbol.trim().toUpperCase()
+	for (const market of MARKETS) {
+		if (MARKET_CONTENT[market].coreIndexes.some(core => core.symbol === text)) return market
+	}
+	return null
+}
+
+/**
  * 某市场的「今天」(YYYY-MM-DD)。与后端 ``market_today(market)`` 同口径。
  *
  * ⚠️ 不用 ``toISOString().slice(0, 10)`` —— 那是 UTC 日期, 东八区傍晚会错一天。

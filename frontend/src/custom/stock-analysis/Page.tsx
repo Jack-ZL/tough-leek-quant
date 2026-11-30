@@ -37,6 +37,9 @@ export function StockAnalysis() {
 	const [confirmReport, setConfirmReport] = useState<{ id: string; created_at: string; focus: string } | null>(null)
 	const [previewSymbol, setPreviewSymbol] = useState<string | null>(null)
 	const [showPriceAlerts, setShowPriceAlerts] = useState(false)
+	// 看板最新日K收盘价(两市场 rows 同型), 供点位提醒弹窗做现价基准;
+	// HK 无 CN 关键价位端点可查, 现价必须由看板供给。
+	const [latestClose, setLatestClose] = useState<number | null>(null)
 	const { last: lastStock, remember: rememberStock } = useLastStock('stock-analysis')
 	// 搜索范围跟全局市场走(港股态搜港股表); 市场差异住适配器表, 组件不写市场分支。
 	const market = useMarket()
@@ -64,6 +67,7 @@ export function StockAnalysis() {
 		setName(nm)
 		setConfirmReport(null)
 		setShowPriceAlerts(false)
+		setLatestClose(null)
 		rememberStock(sym, nm)
 	}
 
@@ -152,7 +156,7 @@ export function StockAnalysis() {
 							/>
 						) : (
 							<>
-								<StockAnalysisBoard symbol={symbol} />
+								<StockAnalysisBoard symbol={symbol} onLatestClose={setLatestClose} />
 								{/* P1-13: 个股资料(解禁/质押/回购/股东户数), 免费源直连 */}
 								<StockProfilePanel symbol={symbol} />
 							</>
@@ -191,6 +195,7 @@ export function StockAnalysis() {
 					key={symbol}
 					symbol={symbol}
 					name={name}
+					initialCurrentPrice={latestClose}
 					onClose={() => setShowPriceAlerts(false)}
 				/>
 			)}
@@ -200,7 +205,11 @@ export function StockAnalysis() {
 
 // ===== 分析看板:日 K + 关键价位 =====
 // 导出供市场路由回归测试 (Page.board.test.tsx) 直接挂载, 不经父页选股流程。
-export function StockAnalysisBoard({ symbol }: { symbol: string }) {
+export function StockAnalysisBoard({ symbol, onLatestClose }: {
+	symbol: string
+	/** 最新日K收盘价回调(两市场 rows 同型); 父页用作点位提醒弹窗的现价基准。 */
+	onLatestClose?: (close: number | null) => void
+}) {
 	// 港股个股日K走独立端点 /api/hk/daily (前复权 + 全套指标): /api/kline/daily
 	// 只读 A 股 enriched, 港股代码会静默返回空 rows → 误报「暂无日K」。判据用
 	// symbolMarket (按显式后缀, 不兜底 CN); 两市场缓存键前缀互斥 (hk-daily / kline),
@@ -228,6 +237,13 @@ export function StockAnalysisBoard({ symbol }: { symbol: string }) {
 		staleTime: 60_000,
 	})
 
+	const rows = kline.data?.rows ?? []
+	// 最新收盘价取自日K rows(CN/HK 同型), 不依赖 CN 关键价位端点的 close。
+	const latestClose = rows.length > 0 ? rows[rows.length - 1].close : null
+	useEffect(() => {
+		onLatestClose?.(latestClose)
+	}, [latestClose, onLatestClose])
+
 	if (kline.isLoading) {
 		return <div className="flex items-center justify-center py-20"><Loader2 className="h-5 w-5 animate-spin text-muted" /></div>
 	}
@@ -242,7 +258,6 @@ export function StockAnalysisBoard({ symbol }: { symbol: string }) {
 		)
 	}
 
-	const rows = kline.data?.rows ?? []
 	if (rows.length === 0) {
 		// 港股空态按 empty_reason 归因 (后端 enriched 缺失时刻意不回退原始价):
 		// no_daily → 引导同步港股日K; no_enriched → 引导重算 enriched (复权因子可能不全)。
