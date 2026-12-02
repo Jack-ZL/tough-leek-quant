@@ -11,8 +11,9 @@ import type { KlineRow, MinuteKlineRow } from '@/lib/api'
 import { fmtPrice, formatExtNumber } from '@/lib/format'
 import type { ColumnConfig } from '@/lib/screener-columns'
 import { getSignals, signalCls } from '@/lib/stock-table'
-import { boardTag, renderBuiltinDataCell } from '@/components/stock-table/primitives'
+import { boardTag, renderBuiltinDataCell, renderComputedCell } from '@/components/stock-table/primitives'
 import { resolveCandleConfig, resolveIntradayConfig, resolveChartLink } from '@/lib/list-columns'
+import { resolveDisplayValue, displayToneClass } from '@/lib/column-display'
 import { MiniCandlestick } from '@/components/stock-table/MiniCandlestick'
 import {
 	MiniIntraday,
@@ -152,23 +153,22 @@ function renderExtValue(
 	onToggle: () => void,
 	onTagClick?: (tag: string) => void,
 ): ReactNode {
-	if (val == null || Number.isNaN(val)) return <span className="text-muted">—</span>
-	if (typeof val === 'number') {
-		// 数字格式化: 千分位 + 单位换算 + 小数位(由列配置控制)
-		const cfg = col.extDisplay
-		const hasNumFmt = cfg?.thousandSeparator || (cfg?.unitConvert && cfg.unitConvert !== 'none')
-		const displayVal = hasNumFmt
-			? formatExtNumber(val, {
-				thousandSeparator: cfg?.thousandSeparator,
-				unitConvert: cfg?.unitConvert,
-				unitDecimals: cfg?.unitDecimals
-			})
-			: (Number.isInteger(val) ? fmtPrice(val, 0) : fmtPrice(val))
-		return <span className="tabular-nums">{displayVal}</span>
-	}
-	if (typeof val === 'boolean') {
-		return <span className={val ? 'text-bull' : 'text-muted'}>{val ? '是' : '否'}</span>
-	}
+  if (val == null || Number.isNaN(val)) return <span className="text-muted">—</span>
+  if (typeof val === 'number') {
+    // 列配置了显示规则 (表达式/着色): 按规则变换并着色, 优先于下方的数字格式
+    const ruled = resolveDisplayValue(val, col)
+    if (ruled) return <span className={`tabular-nums ${displayToneClass(ruled.tone)}`}>{ruled.text}</span>
+    // 数字格式化: 千分位 + 单位换算 + 小数位(由列配置控制)
+    const cfg = col.extDisplay
+    const hasNumFmt = cfg?.thousandSeparator || (cfg?.unitConvert && cfg.unitConvert !== 'none')
+    const displayVal = hasNumFmt
+      ? formatExtNumber(val, { thousandSeparator: cfg?.thousandSeparator, unitConvert: cfg?.unitConvert, unitDecimals: cfg?.unitDecimals })
+      : (Number.isInteger(val) ? fmtPrice(val, 0) : fmtPrice(val))
+    return <span className="tabular-nums">{displayVal}</span>
+  }
+  if (typeof val === 'boolean') {
+    return <span className={val ? 'text-bull' : 'text-muted'}>{val ? '是' : '否'}</span>
+  }
 
 	const cfg = col.extDisplay
 	const str = String(val)
@@ -256,48 +256,52 @@ export function ScreenerTable({
 		onToggleStrategyTags?.()
 	}
 
-	const renderCell = (r: any, col: ColumnConfig): ReactNode => {
-		// ext 列
-		if (col.source.type === 'ext') {
-			const { configId, fieldName } = col.source
-			const val = r[`${configId}__${fieldName}`]
-			const cellKey = `${r.symbol}::${col.id}`
-			const expanded = expandedCells.has(cellKey)
-			const sourceField = `${configId}.${fieldName}`
-			const dimensionKind = dimensionKindForSourceField(sourceField)
-			// 日内多盘迷你图形态 (bar/line): 序列缺该标的时回退文字值
-			const sparkKind = col.extDisplay?.snapshotRender
-			const sparkPoints = sparkKind === 'bar' || sparkKind === 'line'
-				? extSeriesData[sourceField]?.[r.symbol]
-				: undefined
-			const tdClass = sparkPoints
-				? 'px-2 py-1'
-				: val == null || Number.isNaN(val)
-					? 'px-3 py-2 text-center text-muted'
-					: typeof val === 'number'
-						? 'px-3 py-2 text-right num tabular-nums'
-						: 'px-3 py-2 text-center'
-			const style: CSSProperties = {}
-			if (col.extDisplay?.maxWidth) style.maxWidth = col.extDisplay.maxWidth
-			return (
-				<td key={col.id} className={tdClass} style={style}>
-					{sparkPoints ? (
-						<ExtSparkChart
-							points={sparkPoints}
-							kind={sparkKind as 'bar' | 'line'}
-							width={col.extDisplay?.chartWidth || 150}
-							height={col.extDisplay?.chartHeight || 80}
-						/>
-					) : renderExtValue(
-						val,
-						col,
-						expanded,
-						() => toggleExpand(cellKey),
-						dimensionKind ? value => setDimensionTarget({ kind: dimensionKind, value, sourceField }) : undefined,
-					)}
-				</td>
-			)
-		}
+  const renderCell = (r: any, col: ColumnConfig): ReactNode => {
+    // 合成列: 按模板拼接引用列的显示值
+    if (col.source.type === 'computed') {
+      return renderComputedCell(r, col, columns)
+    }
+    // ext 列
+    if (col.source.type === 'ext') {
+      const { configId, fieldName } = col.source
+      const val = r[`${configId}__${fieldName}`]
+      const cellKey = `${r.symbol}::${col.id}`
+      const expanded = expandedCells.has(cellKey)
+      const sourceField = `${configId}.${fieldName}`
+      const dimensionKind = dimensionKindForSourceField(sourceField)
+      // 日内多盘迷你图形态 (bar/line): 序列缺该标的时回退文字值
+      const sparkKind = col.extDisplay?.snapshotRender
+      const sparkPoints = sparkKind === 'bar' || sparkKind === 'line'
+        ? extSeriesData[sourceField]?.[r.symbol]
+        : undefined
+      const tdClass = sparkPoints
+        ? 'px-2 py-1'
+        : val == null || Number.isNaN(val)
+          ? 'px-3 py-2 text-center text-muted'
+          : typeof val === 'number'
+            ? 'px-3 py-2 text-right num tabular-nums'
+            : 'px-3 py-2 text-center'
+      const style: CSSProperties = {}
+      if (col.extDisplay?.maxWidth) style.maxWidth = col.extDisplay.maxWidth
+      return (
+        <td key={col.id} className={tdClass} style={style}>
+          {sparkPoints ? (
+            <ExtSparkChart
+              points={sparkPoints}
+              kind={sparkKind as 'bar' | 'line'}
+              width={col.extDisplay?.chartWidth || 150}
+              height={col.extDisplay?.chartHeight || 80}
+            />
+          ) : renderExtValue(
+            val,
+            col,
+            expanded,
+            () => toggleExpand(cellKey),
+            dimensionKind ? value => setDimensionTarget({ kind: dimensionKind, value, sourceField }) : undefined,
+          )}
+        </td>
+      )
+    }
 
 		const isExpired = !!r._expired
 		const key = col.source.key

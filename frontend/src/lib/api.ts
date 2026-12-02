@@ -5620,6 +5620,7 @@ export const api = {
 			incremental?: boolean
 		}>('/api/kline/minute-batch', {
 			method: 'POST',
+			quiet: true,
 			body: JSON.stringify({
 				symbols,
 				date, ...(preferLocal ? { prefer_local: true } : {}), ...(since ? { since } : {})
