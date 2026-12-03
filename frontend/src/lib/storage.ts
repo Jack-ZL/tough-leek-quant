@@ -1,6 +1,6 @@
-import type {EntryFilters, MarketFilterSource} from './entryFilterTypes'
-import type {BacktestPriceBasis} from './api'
-import type {DailyMarkerStyle} from './chart-types'
+import type { EntryFilters, MarketFilterSource } from './entryFilterTypes'
+import type { BacktestPriceBasis } from './api'
+import type { DailyMarkerStyle } from './chart-types'
 
 /**
  * 集中管理所有 localStorage 持久化。
@@ -114,6 +114,9 @@ export const storage = {
 	/** 策略结果列表"策略"列标签展开状态 (false=默认收起: 每行首个+计数, 行内可单独展开) */
 	screenerStrategyTags: kv<boolean>('screener_strategyTagsExpanded'),
 
+	/** 策略结果列表视图层条件过滤 (板块/排除ST/自定义扩展与指标条件, 跨策略持久化) */
+	screenerConditionFilter: kv<unknown>('screener_condition_filter'),
+
 	/** 自选列表板块筛选 */
 	watchlistBoardFilter: kv<string[]>('watchlist_boardFilter'),
 
@@ -212,8 +215,8 @@ export const storage = {
 		priceBasis?: BacktestPriceBasis
 		start: string
 		end: string
-		matching: 'close_t' | 'open_t+1'
-		entryFill: 'close_t' | 'open_t+1'
+		matching: 'close_t' | 'open_t' | 'open_t+1'
+		entryFill: 'close_t' | 'open_t' | 'open_t+1'
 		exitFill: 'close_t' | 'open_t+1' | 'signal_next_minute'
 		fees: string
 		stampTax?: string

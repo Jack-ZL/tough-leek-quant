@@ -1,7 +1,21 @@
 import { useEffect, useState } from 'react'
 import { motion } from 'framer-motion'
 import { useQueryClient } from '@tanstack/react-query'
-import { Loader2, Search, Check, Clock, Zap, Settings2, AlertCircle, CheckCircle2, Calendar, History, Layers, X, Database } from 'lucide-react'
+import {
+	Loader2,
+	Search,
+	Check,
+	Clock,
+	Zap,
+	Settings2,
+	AlertCircle,
+	CheckCircle2,
+	Calendar,
+	History,
+	Layers,
+	X,
+	Database
+} from 'lucide-react'
 import { api, type ExtDataBackfillResult, type ExtDataConfig, type ExtPullAuth } from '@/lib/api'
 import { toast } from '@/components/Toast'
 import { useDialogBackdrop } from '@/lib/useDialogBackdrop'
@@ -62,10 +76,9 @@ export function ExtDataPullPanel({ config, onSaved }: {
 		? savedTimeout : 30
 
 	const scheduleSummary = pull?.schedule_time
-		? `${
-			pull.schedule_period === 'weekly' ? `每周${WEEKDAY_CN[(pull.schedule_day ?? 1) - 1]}`
-				: pull.schedule_period === 'monthly' ? `每月 ${pull.schedule_day ?? 1} 号`
-					: '每天'
+		? `${pull.schedule_period === 'weekly' ? `每周${WEEKDAY_CN[(pull.schedule_day ?? 1) - 1]}`
+			: pull.schedule_period === 'monthly' ? `每月 ${pull.schedule_day ?? 1} 号`
+				: '每天'
 		} ${pull.schedule_time}${pull.schedule_trading_only ? ' · 仅交易日' : ''}`
 		: formatIntervalSummary(pull?.schedule_seconds, pull?.schedule_minutes)
 
@@ -118,18 +131,25 @@ export function ExtDataPullPanel({ config, onSaved }: {
 		}
 		const payload = buildTogglePayload(next)
 		if (!payload) return
-		setToggling(true); setError(''); setOptimistic(next)
+		setToggling(true);
+		setError('');
+		setOptimistic(next)
 		api.extDataPullConfig(config.id, payload)
 			.then(() => {
 				handleSaved()
 				toast(next ? '定时拉取已启用 · 立即执行首次拉取' : '定时拉取已关闭', 'success')
 			})
 			.catch(e => setError(e.message || '切换失败'))
-			.finally(() => { setToggling(false); setOptimistic(null) })
+			.finally(() => {
+				setToggling(false);
+				setOptimistic(null)
+			})
 	}
 
 	const handleRun = () => {
-		setRunning(true); setError(''); setRunResult(null)
+		setRunning(true);
+		setError('');
+		setRunResult(null)
 		api.extDataPullRun(config.id, effTimeoutSec)
 			.then(r => {
 				setRunResult({ rows: r.rows, date: r.date })
@@ -155,14 +175,12 @@ export function ExtDataPullPanel({ config, onSaved }: {
 						aria-checked={enabled}
 						disabled={toggling}
 						onClick={() => handleToggle(!enabled)}
-						className={`relative inline-flex h-4 w-7 shrink-0 items-center rounded-full transition-colors duration-200 disabled:opacity-50 ${
-							enabled ? 'bg-accent' : 'bg-border'
-						}`}
+						className={`relative inline-flex h-4 w-7 shrink-0 items-center rounded-full transition-colors duration-200 disabled:opacity-50 ${enabled ? 'bg-accent' : 'bg-border'
+							}`}
 					>
 						<span
-							className={`inline-block h-3 w-3 transform rounded-full bg-white shadow transition-transform duration-200 ${
-								enabled ? 'translate-x-3.5' : 'translate-x-0.5'
-							}`}
+							className={`inline-block h-3 w-3 transform rounded-full bg-white shadow transition-transform duration-200 ${enabled ? 'translate-x-3.5' : 'translate-x-0.5'
+								}`}
 						/>
 					</button>
 				</div>
@@ -291,6 +309,8 @@ function ExtPullConfigDialog({ config, onSaved, onClose }: {
 	// 序列粒度: auto=按数据形态判断 | intraday=日内多盘 | daily=日级别 (钉死判断)
 	const [granularity, setGranularity] = useState<'auto' | 'intraday' | 'daily'>(pull?.granularity ?? 'auto')
 	const [sinceParam, setSinceParam] = useState(pull?.since_param ?? '')
+	// 全量兜底时刻: 过了该时刻不带 since 整日重拉一次, 补齐盘中增量可能漏掉的盘次
+	const [fullPullAfter, setFullPullAfter] = useState(pull?.full_pull_after ?? '')
 	const [timeoutSec, setTimeoutSec] = useState(pull?.timeout_seconds ?? 30)
 	// 分页协议 (仅 GET): 页码参数名配置后按页循环拉取
 	const [pageParam, setPageParam] = useState(pull?.page_param ?? '')
@@ -308,14 +328,19 @@ function ExtPullConfigDialog({ config, onSaved, onClose }: {
 	const [keyInfo, setKeyInfo] = useState<{ key_set: boolean; masked_key: string } | null>(null)
 
 	useEffect(() => {
-		api.extDataApiKey(config.id).then(setKeyInfo).catch(() => {})
+		api.extDataApiKey(config.id).then(setKeyInfo).catch(() => {
+		})
 	}, [config.id])
 
 	const [saving, setSaving] = useState(false)
 	const [testing, setTesting] = useState(false)
 	const [running, setRunning] = useState(false)
 	const [runResult, setRunResult] = useState<{ rows: number; date: string } | null>(null)
-	const [testResult, setTestResult] = useState<{ total_rows: number; preview: Record<string, unknown>[]; has_symbol: boolean } | null>(null)
+	const [testResult, setTestResult] = useState<{
+		total_rows: number;
+		preview: Record<string, unknown>[];
+		has_symbol: boolean
+	} | null>(null)
 	const [error, setError] = useState('')
 
 	// 历史回补 (仅 timeseries + 接口支持按日查询)
@@ -329,8 +354,12 @@ function ExtPullConfigDialog({ config, onSaved, onClose }: {
 	// 解析 JSON 输入, 失败时设置 error 并返回 null
 	const parseJson = (str: string, label: string): Record<string, string> | undefined | null => {
 		if (!str.trim()) return undefined
-		try { return JSON.parse(str) }
-		catch { setError(`${label} 不是有效 JSON`); return null }
+		try {
+			return JSON.parse(str)
+		} catch {
+			setError(`${label} 不是有效 JSON`);
+			return null
+		}
 	}
 
 	// 有效超时 (5~300 归一): 后端配置、前端 fetch 的 timeoutMs 共用同一口径
@@ -361,8 +390,15 @@ function ExtPullConfigDialog({ config, onSaved, onClose }: {
 		// 双写分钟值，版本回滚到旧版时仍能读到最接近的频率。
 		const effSeconds = scheduleUnit === 'seconds' ? schedule : null
 		return {
-			url, collector: pull?.collector ?? null, collector_params: pull?.collector_params ?? null, method, headers, body: body || undefined,
-			response_path: responsePath, field_map, auth,
+			url,
+			collector: pull?.collector ?? null,
+			collector_params: pull?.collector_params ?? null,
+			method,
+			headers,
+			body: body || undefined,
+			response_path: responsePath,
+			field_map,
+			auth,
 			schedule_minutes: effSeconds != null ? Math.ceil(effSeconds / 60) : schedule,
 			schedule_seconds: effSeconds,
 			enabled: enabledOverride ?? enabled,
@@ -376,6 +412,7 @@ function ExtPullConfigDialog({ config, onSaved, onClose }: {
 			date_format: dateFormat,
 			time_field: timeField.trim() || null,
 			since_param: sinceParam.trim() || null,
+			full_pull_after: fullPullAfter.trim() || null,
 			granularity,
 			timeout_seconds: effTimeoutSec,
 			page_param: pageParam.trim() || null,
@@ -401,7 +438,8 @@ function ExtPullConfigDialog({ config, onSaved, onClose }: {
 	const handleSave = (silent = false) => {
 		const payload = buildPayload()
 		if (!payload) return
-		setSaving(true); setError('')
+		setSaving(true);
+		setError('')
 		saveKeyIfNeeded()
 			.then(() => api.extDataPullConfig(config.id, payload))
 			.then(() => {
@@ -413,19 +451,29 @@ function ExtPullConfigDialog({ config, onSaved, onClose }: {
 	}
 
 	const handleTest = () => {
-		setTesting(true); setError(''); setTestResult(null)
+		setTesting(true);
+		setError('');
+		setTestResult(null)
 		const payload = buildPayload()
-		if (!payload) { setTesting(false); return }
+		if (!payload) {
+			setTesting(false);
+			return
+		}
 		saveKeyIfNeeded()
 			.then(() => api.extDataPullConfig(config.id, payload))
 			.then(() => api.extDataPullTest(config.id, effTimeoutSec))
-			.then(r => { setTestResult(r); onSaved() })
+			.then(r => {
+				setTestResult(r);
+				onSaved()
+			})
 			.catch(e => setError(e.message || '测试失败'))
 			.finally(() => setTesting(false))
 	}
 
 	const handleRun = () => {
-		setRunning(true); setError(''); setRunResult(null)
+		setRunning(true);
+		setError('');
+		setRunResult(null)
 		api.extDataPullRun(config.id, effTimeoutSec)
 			.then(r => {
 				setRunResult({ rows: r.rows, date: r.date })
@@ -437,7 +485,9 @@ function ExtPullConfigDialog({ config, onSaved, onClose }: {
 	}
 
 	const handleBackfill = () => {
-		setBfRunning(true); setError(''); setBfResult(null)
+		setBfRunning(true);
+		setError('');
+		setBfResult(null)
 		// 服务端逐日串行拉取, 前端超时按 天数×单日超时 估算 (+30s 写盘缓冲)
 		const daySpan = Math.max(1, Math.round((Date.parse(bfEnd) - Date.parse(bfStart)) / 86400_000) + 1)
 		api.extDataBackfill(config.id, bfStart, bfEnd, daySpan * effTimeoutSec * 1000 + 30_000)
@@ -461,7 +511,9 @@ function ExtPullConfigDialog({ config, onSaved, onClose }: {
 		}
 		const payload = buildPayload(next)
 		if (!payload) return
-		setToggling(true); setError(''); setEnabled(next)
+		setToggling(true);
+		setError('');
+		setEnabled(next)
 		saveKeyIfNeeded()
 			.then(() => api.extDataPullConfig(config.id, payload))
 			.then(() => {
@@ -476,15 +528,14 @@ function ExtPullConfigDialog({ config, onSaved, onClose }: {
 	}
 
 	const scheduleSummary = scheduleMode === 'fixed' && scheduleTime
-		? `${
-			schedulePeriod === 'weekly' ? `每周${WEEKDAY_CN[scheduleDay - 1]}`
-				: schedulePeriod === 'monthly' ? `每月 ${scheduleDay} 号`
-					: '每天'
+		? `${schedulePeriod === 'weekly' ? `每周${WEEKDAY_CN[scheduleDay - 1]}`
+			: schedulePeriod === 'monthly' ? `每月 ${scheduleDay} 号`
+				: '每天'
 		} ${scheduleTime}${scheduleTradingOnly ? ' · 仅交易日' : ''}`
 		: formatIntervalSummary(
-				scheduleUnit === 'seconds' ? schedule : null,
-				schedule,
-			)
+			scheduleUnit === 'seconds' ? schedule : null,
+			schedule,
+		)
 
 	return (
 		<div className="fixed inset-0 z-50 flex items-center justify-center">
@@ -505,11 +556,10 @@ function ExtPullConfigDialog({ config, onSaved, onClose }: {
 							<h3 className="text-[15px] leading-6 font-semibold text-foreground">拉取设置</h3>
 							<div className="flex items-center gap-1.5 mt-0.5 flex-wrap">
 								<span className="text-[11px] font-mono text-muted">{config.id}</span>
-								<span className={`inline-flex items-center gap-1 px-1.5 py-px rounded text-[10px] border ${
-									enabled
-										? 'bg-emerald-500/10 border-emerald-500/25 text-emerald-500'
-										: 'bg-elevated border-border/60 text-muted'
-								}`}>
+								<span className={`inline-flex items-center gap-1 px-1.5 py-px rounded text-[10px] border ${enabled
+									? 'bg-emerald-500/10 border-emerald-500/25 text-emerald-500'
+									: 'bg-elevated border-border/60 text-muted'
+									}`}>
 									{enabled ? '定时中' : '未启用'} · {scheduleSummary}
 								</span>
 							</div>
@@ -629,9 +679,8 @@ function ExtPullConfigDialog({ config, onSaved, onClose }: {
 							>
 								<span className={`absolute inset-0 rounded-full ${enabled ? 'bg-accent' : 'bg-border'}`} />
 								<span
-									className={`relative inline-block h-3 w-3 transform rounded-full bg-white shadow transition-transform duration-200 ${
-										enabled ? 'translate-x-3.5' : 'translate-x-0.5'
-									}`}
+									className={`relative inline-block h-3 w-3 transform rounded-full bg-white shadow transition-transform duration-200 ${enabled ? 'translate-x-3.5' : 'translate-x-0.5'
+										}`}
 								/>
 							</button>
 						</SectionHead>
@@ -640,18 +689,19 @@ function ExtPullConfigDialog({ config, onSaved, onClose }: {
 							{/* 调度方式二选一: 显式切换, 不再用「填了时刻就禁用间隔」的隐式联动 */}
 							<div className="grid grid-cols-2 gap-1 rounded-lg bg-elevated/50 p-1 border border-border/40">
 								<button
-									onClick={() => { setScheduleMode('interval'); setScheduleTime('') }}
-									className={`h-8 rounded-md text-[11px] font-medium transition-all ${
-										scheduleMode === 'interval' ? 'bg-surface text-foreground shadow-sm' : 'text-muted hover:text-secondary hover:bg-elevated/40'
-									}`}
+									onClick={() => {
+										setScheduleMode('interval');
+										setScheduleTime('')
+									}}
+									className={`h-8 rounded-md text-[11px] font-medium transition-all ${scheduleMode === 'interval' ? 'bg-surface text-foreground shadow-sm' : 'text-muted hover:text-secondary hover:bg-elevated/40'
+										}`}
 								>
 									按间隔
 								</button>
 								<button
 									onClick={() => setScheduleMode('fixed')}
-									className={`h-8 rounded-md text-[11px] font-medium transition-all ${
-										scheduleMode === 'fixed' ? 'bg-surface text-foreground shadow-sm' : 'text-muted hover:text-secondary hover:bg-elevated/40'
-									}`}
+									className={`h-8 rounded-md text-[11px] font-medium transition-all ${scheduleMode === 'fixed' ? 'bg-surface text-foreground shadow-sm' : 'text-muted hover:text-secondary hover:bg-elevated/40'
+										}`}
 								>
 									固定时刻
 								</button>
@@ -823,7 +873,10 @@ function ExtPullConfigDialog({ config, onSaved, onClose }: {
 									<input
 										type="password"
 										value={apiKey}
-										onChange={e => { setApiKey(e.target.value); setKeyDirty(true) }}
+										onChange={e => {
+											setApiKey(e.target.value);
+											setKeyDirty(true)
+										}}
 										autoComplete="new-password"
 										placeholder={keyInfo?.key_set ? '输入新 Key 覆盖 · 清空保存 = 删除' : '输入 API Key'}
 										className={`${INPUT_CLS} font-mono`}
@@ -946,39 +999,56 @@ function ExtPullConfigDialog({ config, onSaved, onClose }: {
 							</div>
 							<div>
 								<div className="text-[11px] font-medium text-secondary mb-1.5">
+									全量兜底时刻
+									<span className="ml-1.5 text-[10px] font-normal text-muted">可选 · 如 09:41 · 过后整日重拉一次补齐缺口</span>
+								</div>
+								<input
+									type="time"
+									value={fullPullAfter} onChange={e => setFullPullAfter(e.target.value)}
+									placeholder="09:41 · 留空=不做兜底"
+									disabled={!sinceParam.trim()}
+									title="过了该时刻（北京时间）的拉取不再带增量游标，整日全量重拉一次，补齐盘中增量可能漏掉的盘次（TSP 停机、数据源补采晚于最后一次增量）。每天只兜底一次，成功后当天不再重复。需先配置增量参数名"
+									className="h-9 w-full rounded-lg border border-border bg-base px-3 text-xs font-mono text-foreground placeholder:text-muted/40 focus:outline-none focus:ring-1 focus:ring-accent/25 focus:border-accent/50 transition-shadow disabled:opacity-40"
+								/>
+								{!sinceParam.trim() && (
+									<div className="mt-1 text-[10px] text-muted/70">需先填「增量参数名」才能配置兜底</div>
+								)}
+							</div>
+							<div>
+								<div className="text-[11px] font-medium text-secondary mb-1.5">
 									分页（仅 GET）
-										<span className="ml-1.5 text-[10px] font-normal text-muted">留空页码参数=单次请求</span>
-									</div>
-									<div className="grid grid-cols-2 gap-1.5">
-										<input
-											value={pageParam} onChange={e => setPageParam(e.target.value)}
-											placeholder="页码参数 · page"
-											title="配置后按页循环拉取, 直到空页/最后一页/达上限"
-											className="h-8 rounded-lg border border-border bg-base px-2 text-[10px] font-mono text-foreground placeholder:text-muted/40 focus:outline-none focus:ring-1 focus:ring-accent/25 focus:border-accent/50 transition-shadow"
-										/>
-										<input
-											value={pageSizeParam} onChange={e => setPageSizeParam(e.target.value)}
-											placeholder="条数参数 · pageSize"
-											title="配合每页条数一起发送; 也用于短页判停"
-											className="h-8 rounded-lg border border-border bg-base px-2 text-[10px] font-mono text-foreground placeholder:text-muted/40 focus:outline-none focus:ring-1 focus:ring-accent/25 focus:border-accent/50 transition-shadow"
-										/>
-										<input
-											type="number" min={1}
-											value={pageSize}
-											onChange={e => setPageSize(Number(e.target.value))}
-											placeholder="每页条数"
-											title="每页条数值 (>0 且已填参数名才发送)"
-											className="h-8 rounded-lg border border-border bg-base px-2 text-[10px] font-mono text-foreground placeholder:text-muted/40 focus:outline-none focus:ring-1 focus:ring-accent/25 focus:border-accent/50 transition-shadow"
-										/>
-										<input
-											type="number" min={1} max={200}
-											value={maxPages}
-											onChange={e => setMaxPages(Number(e.target.value))}
-											placeholder="最多页 · 20"
-											title="安全上限, 防止接口永远返回数据拖死拉取循环"
-											className="h-8 rounded-lg border border-border bg-base px-2 text-[10px] font-mono text-foreground placeholder:text-muted/40 focus:outline-none focus:ring-1 focus:ring-accent/25 focus:border-accent/50 transition-shadow"
-										/>
-									</div>
+									<span className="ml-1.5 text-[10px] font-normal text-muted">留空页码参数=单次请求</span>
+								</div>
+								<div className="grid grid-cols-2 gap-1.5">
+									<input
+										value={pageParam} onChange={e => setPageParam(e.target.value)}
+										placeholder="页码参数 · page"
+										title="配置后按页循环拉取, 直到空页/最后一页/达上限"
+										className="h-8 rounded-lg border border-border bg-base px-2 text-[10px] font-mono text-foreground placeholder:text-muted/40 focus:outline-none focus:ring-1 focus:ring-accent/25 focus:border-accent/50 transition-shadow"
+									/>
+									<input
+										value={pageSizeParam} onChange={e => setPageSizeParam(e.target.value)}
+										placeholder="条数参数 · pageSize"
+										title="配合每页条数一起发送; 也用于短页判停"
+										className="h-8 rounded-lg border border-border bg-base px-2 text-[10px] font-mono text-foreground placeholder:text-muted/40 focus:outline-none focus:ring-1 focus:ring-accent/25 focus:border-accent/50 transition-shadow"
+									/>
+									<input
+										type="number" min={1}
+										value={pageSize}
+										onChange={e => setPageSize(Number(e.target.value))}
+										placeholder="每页条数"
+										title="每页条数值 (>0 且已填参数名才发送)"
+										className="h-8 rounded-lg border border-border bg-base px-2 text-[10px] font-mono text-foreground placeholder:text-muted/40 focus:outline-none focus:ring-1 focus:ring-accent/25 focus:border-accent/50 transition-shadow"
+									/>
+									<input
+										type="number" min={1} max={200}
+										value={maxPages}
+										onChange={e => setMaxPages(Number(e.target.value))}
+										placeholder="最多页 · 20"
+										title="安全上限, 防止接口永远返回数据拖死拉取循环"
+										className="h-8 rounded-lg border border-border bg-base px-2 text-[10px] font-mono text-foreground placeholder:text-muted/40 focus:outline-none focus:ring-1 focus:ring-accent/25 focus:border-accent/50 transition-shadow"
+									/>
+								</div>
 							</div>
 						</div>
 					</section>
@@ -1020,7 +1090,8 @@ function ExtPullConfigDialog({ config, onSaved, onClose }: {
 											<span className="text-emerald-500">写入 {bfResult.fetched} 日 / {bfResult.rows_written} 行</span>
 											<span>跳过已有 {bfResult.skipped_existing}</span>
 											<span>无数据 {bfResult.empty}</span>
-											{bfResult.failed.length > 0 && <span className="text-danger">失败 {bfResult.failed.length}</span>}
+											{bfResult.failed.length > 0 &&
+												<span className="text-danger">失败 {bfResult.failed.length}</span>}
 										</div>
 										{bfResult.failed.length > 0 && (
 											<div className="max-h-28 overflow-y-auto rounded-lg bg-base px-2 py-1.5 space-y-0.5">

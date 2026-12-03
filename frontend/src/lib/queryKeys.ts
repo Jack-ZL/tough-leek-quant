@@ -97,6 +97,7 @@ export const QK = {
 		(market ? ['capability-matrix', market] : ['capability-matrix']) as readonly string[],
 	quoteStatus: ['quote-status'] as const,
 	quoteInterval: ['quote-interval'] as const,
+	auctionStrategyWindow: ['auction-strategy-window'] as const,
 	marketTradingStatus: ['market-trading-status'] as const,
 	overviewMarket: (asOf?: string) => ['overview-market', asOf ?? 'latest'] as const,
 	indexQuotes: ['index-quotes'] as const,

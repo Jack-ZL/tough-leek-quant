@@ -5,7 +5,23 @@
  */
 import { useState, useCallback, useEffect, useRef } from 'react'
 import { useQuery, useQueryClient, useMutation } from '@tanstack/react-query'
-import { Settings2, Trash2, RefreshCw, Bell, Volume2, ExternalLink, ZoomIn, Minus, Plus, ShieldCheck, RotateCcw, ChevronDown, Layers, Upload, MemoryStick } from 'lucide-react'
+import {
+	Settings2,
+	Trash2,
+	RefreshCw,
+	Bell,
+	Volume2,
+	ExternalLink,
+	ZoomIn,
+	Minus,
+	Plus,
+	ShieldCheck,
+	RotateCcw,
+	ChevronDown,
+	Layers,
+	Upload,
+	MemoryStick
+} from 'lucide-react'
 import { usePreferences } from '@/lib/useSharedQueries'
 import { api } from '@/lib/api'
 import type { UpgradeGuardCategory } from '@/lib/api'
@@ -16,7 +32,8 @@ import { ExtensionSlot } from '@/extensions/ExtensionSlot'
 import { refreshAlertToastConfig } from '@/components/AlertToast'
 import { mergeSoundOptions, previewSound, CUSTOM_SOUND_PREFIX } from '@/lib/notificationSound'
 import { setUiPref } from '@/lib/uiPrefs'
-import { setKlineBatchLimits,
+import {
+	setKlineBatchLimits,
 	DAILY_BATCH_SYMBOLS_MIN,
 	DAILY_BATCH_SYMBOLS_MAX,
 	MINUTE_BATCH_SYMBOLS_MIN,
@@ -41,6 +58,31 @@ export function SettingsSystemPanel() {
 	const [extTpl, setExtTpl] = useState(() => loadStockExternalTemplate())
 	const [clearing, setClearing] = useState(false)
 
+	// 盘前竞价策略评估窗口 (服务端偏好; 默认 09:25:30~09:30:00)
+	const auctionWinQuery = useQuery({
+		queryKey: QK.auctionStrategyWindow,
+		queryFn: api.auctionStrategyWindow,
+		staleTime: 60_000,
+	})
+	const auctionWin = auctionWinQuery.data ?? {
+		enabled: true, start: '09:25:30', end: '09:30:00',
+		default_start: '09:25:30', default_end: '09:30:00',
+	}
+	const saveAuctionWindow = useCallback(async (
+		payload: { enabled?: boolean; start?: string; end?: string },
+	) => {
+		setSaving(true)
+		try {
+			await api.updateAuctionStrategyWindow(payload)
+			await qc.invalidateQueries({ queryKey: QK.auctionStrategyWindow })
+			toast('已保存竞价评估窗口', 'success')
+		} catch (e) {
+			toast(`保存失败：${e instanceof Error ? e.message : '请重试'}`, 'error')
+		} finally {
+			setSaving(false)
+		}
+	}, [qc])
+
 	// ===== 界面缩放 (桌面客户端无浏览器缩放快捷键, transform 作用于 #root) =====
 	const [pageZoom, setPageZoomState] = useState(() => getPageZoom())
 	const changeZoom = useCallback((delta: number) => {
@@ -48,34 +90,58 @@ export function SettingsSystemPanel() {
 	}, [])
 
 	const [toastEnabled, setToastEnabled] = useState(() => {
-		try { return localStorage.getItem('alert_toast_enabled') !== '0' } catch { return true }
+		try {
+			return localStorage.getItem('alert_toast_enabled') !== '0'
+		} catch {
+			return true
+		}
 	})
 	const [toastMax, setToastMax] = useState(() => {
 		try {
 			const v = parseInt(localStorage.getItem('alert_toast_max') || '', 10)
 			return v >= 1 && v <= 5 ? v : 3
-		} catch { return 3 }
+		} catch {
+			return 3
+		}
 	})
 	const [soundEnabled, setSoundEnabled] = useState(() => {
-		try { return localStorage.getItem('alert_sound_enabled') !== '0' } catch { return true }
+		try {
+			return localStorage.getItem('alert_sound_enabled') !== '0'
+		} catch {
+			return true
+		}
 	})
 	const [soundType, setSoundType] = useState(() => {
-		try { return localStorage.getItem('alert_sound') || 'ding' } catch { return 'ding' }
+		try {
+			return localStorage.getItem('alert_sound') || 'ding'
+		} catch {
+			return 'ding'
+		}
 	})
 	const [voiceEnabled, setVoiceEnabled] = useState(() => {
-		try { return localStorage.getItem('voice_broadcast_enabled') === '1' } catch { return false }
+		try {
+			return localStorage.getItem('voice_broadcast_enabled') === '1'
+		} catch {
+			return false
+		}
 	})
 	const [voices, setVoices] = useState(listZhVoices())
 	// 下拉值: 用户手选的 voiceURI (空=默认偏好)。回显只用这一份, 不再动态解析默认
 	// 语音当 value —— 否则手选 X 后「默认偏好」的 value 也变成 X, 选中项被吞掉。
 	const [voiceConfigured, setVoiceConfigured] = useState(() => {
-		try { return localStorage.getItem('voice_broadcast_voice') || '' } catch { return '' }
+		try {
+			return localStorage.getItem('voice_broadcast_voice') || ''
+		} catch {
+			return ''
+		}
 	})
 	const [voiceRate, setVoiceRate] = useState(() => {
 		try {
 			const v = parseFloat(localStorage.getItem('voice_broadcast_rate') || '')
 			return v >= 0.5 && v <= 2 ? v : 1
-		} catch { return 1 }
+		} catch {
+			return 1
+		}
 	})
 
 	// ===== 自定义语音包 (上传提示音, 存后端 data/sound_packs, 跨设备可用) =====
@@ -199,6 +265,65 @@ export function SettingsSystemPanel() {
 					disabled={saving}
 					onChange={(v) => save({ screener_auto_run: v })}
 				/>
+
+				{/* 竞价策略评估窗口: 盘前只跑策略类规则, 让竞价策略在开盘前出结果并推送。
+	       数据源定型时刻会变, 故时刻可配而不是写死。 */}
+				<div className="mt-2 border-t border-border pt-3">
+					<div className="flex items-center justify-between gap-4 py-2">
+						<div className="min-w-0">
+							<div className="text-sm text-foreground">盘前竞价策略评估</div>
+							<div className="text-[11px] text-muted leading-4">
+								该时段内只评估策略类监控规则（竞价策略读 9:25 定型盘）；价格/信号类告警仍锁定连续竞价时段。
+								窗口需晚于数据源定型时刻（默认 09:25:30），早于开盘。
+							</div>
+						</div>
+						<button
+							type="button"
+							onClick={() => saveAuctionWindow({ enabled: !auctionWin.enabled })}
+							disabled={saving}
+							className={`relative shrink-0 inline-flex h-4 w-7 items-center rounded-full transition-colors duration-200 cursor-pointer disabled:opacity-50 ${auctionWin.enabled ? 'bg-accent' : 'bg-elevated'
+								}`}
+							aria-pressed={auctionWin.enabled}
+						>
+							<span className={`inline-block h-3 w-3 rounded-full bg-white shadow-sm transition-transform duration-200 ${auctionWin.enabled ? 'translate-x-[14px]' : 'translate-x-0.5'
+								}`} />
+						</button>
+					</div>
+
+					{auctionWin.enabled && (
+						<div className="flex flex-wrap items-center gap-2 py-2 text-[11px]">
+							<span className="text-muted">窗口</span>
+							<input
+								type="time"
+								step={1}
+								value={auctionWin.start}
+								disabled={saving}
+								onChange={(e) => saveAuctionWindow({ start: e.target.value })}
+								className="rounded-input border border-border bg-surface px-2 py-1 font-mono text-xs text-foreground outline-none focus:border-accent"
+							/>
+							<span className="text-muted">至</span>
+							<input
+								type="time"
+								step={1}
+								value={auctionWin.end}
+								disabled={saving}
+								onChange={(e) => saveAuctionWindow({ end: e.target.value })}
+								className="rounded-input border border-border bg-surface px-2 py-1 font-mono text-xs text-foreground outline-none focus:border-accent"
+							/>
+							<button
+								type="button"
+								onClick={() => saveAuctionWindow({
+									start: auctionWin.default_start, end: auctionWin.default_end,
+								})}
+								disabled={saving}
+								className="ml-1 inline-flex items-center gap-1 rounded-btn border border-border px-2 py-1 text-muted hover:text-accent hover:border-accent/50 transition-colors disabled:opacity-50"
+							>
+								<RotateCcw className="h-3 w-3" />
+								恢复默认
+							</button>
+						</div>
+					)}
+				</div>
 			</section>
 
 			<section className="rounded-card border border-border bg-surface p-5 mt-6">
@@ -350,7 +475,10 @@ export function SettingsSystemPanel() {
 					onChange={(v) => {
 						setUiPref('voice_broadcast_enabled', v ? '1' : '0')
 						setVoiceEnabled(v)
-						if (v) { activateVoice(); previewVoice() }   // 开启即激活 + 试听一句
+						if (v) {
+							activateVoice();
+							previewVoice()
+						}   // 开启即激活 + 试听一句
 					}}
 				/>
 
@@ -523,8 +651,8 @@ export function SettingsSystemPanel() {
 						onClick={handleClearCache}
 						disabled={clearing}
 						className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-btn text-xs
-											 bg-elevated text-secondary hover:text-foreground transition-colors
-											 disabled:opacity-50 shrink-0"
+                       bg-elevated text-secondary hover:text-foreground transition-colors
+                       disabled:opacity-50 shrink-0"
 					>
 						{clearing ? (
 							<RefreshCw className="h-3.5 w-3.5 animate-spin" />
@@ -554,7 +682,7 @@ export function SettingsSystemPanel() {
 							<button
 								onClick={() => setPageZoomState(setPageZoom(1))}
 								className="px-2.5 py-1.5 rounded-btn text-xs bg-elevated text-secondary
-													 hover:text-foreground transition-colors"
+                           hover:text-foreground transition-colors"
 							>
 								重置
 							</button>
@@ -564,8 +692,8 @@ export function SettingsSystemPanel() {
 							disabled={pageZoom <= ZOOM_MIN}
 							aria-label="缩小界面"
 							className="inline-flex items-center justify-center h-7 w-7 rounded-btn
-												 bg-elevated text-secondary hover:text-foreground transition-colors
-												 disabled:opacity-40 disabled:cursor-not-allowed"
+                         bg-elevated text-secondary hover:text-foreground transition-colors
+                         disabled:opacity-40 disabled:cursor-not-allowed"
 						>
 							<Minus className="h-3.5 w-3.5" />
 						</button>
@@ -577,8 +705,8 @@ export function SettingsSystemPanel() {
 							disabled={pageZoom >= ZOOM_MAX}
 							aria-label="放大界面"
 							className="inline-flex items-center justify-center h-7 w-7 rounded-btn
-												 bg-elevated text-secondary hover:text-foreground transition-colors
-												 disabled:opacity-40 disabled:cursor-not-allowed"
+                         bg-elevated text-secondary hover:text-foreground transition-colors
+                         disabled:opacity-40 disabled:cursor-not-allowed"
 						>
 							<Plus className="h-3.5 w-3.5" />
 						</button>
@@ -648,7 +776,8 @@ function UpgradeGuardCard() {
 			try {
 				await api.upgradeGuardRestore(reportId, f.relpath)
 				ok += 1
-			} catch { /* 单个失败继续其余 */ }
+			} catch { /* 单个失败继续其余 */
+			}
 		}
 		toast(`已恢复 ${ok}/${files.length} 个文件`, ok === files.length ? 'success' : 'error')
 		await refresh()
@@ -816,8 +945,18 @@ function BatchSymbolsRow({
 			setHint(`请输入 ${min}–${max} 之间的整数`)
 			return
 		}
-		if (raw < min) { setHint(`已按最小值 ${min} 保存`); onSave(min); setEditing(false); return }
-		if (raw > max) { setHint(`已按上限 ${max} 保存`); onSave(max); setEditing(false); return }
+		if (raw < min) {
+			setHint(`已按最小值 ${min} 保存`);
+			onSave(min);
+			setEditing(false);
+			return
+		}
+		if (raw > max) {
+			setHint(`已按上限 ${max} 保存`);
+			onSave(max);
+			setEditing(false);
+			return
+		}
 		setHint(null)
 		onSave(raw)
 		setEditing(false)
@@ -843,21 +982,27 @@ function BatchSymbolsRow({
 							onChange={(e) => setDraft(e.target.value)}
 							onKeyDown={(e) => {
 								if (e.key === 'Enter') commit()
-								if (e.key === 'Escape') { setEditing(false); setHint(null) }
+								if (e.key === 'Escape') {
+									setEditing(false);
+									setHint(null)
+								}
 							}}
 							className="w-24 h-8 px-2 rounded-btn border border-border bg-base text-right font-mono text-xs
-												 text-foreground tabular-nums focus:border-accent/50 focus:outline-none"
+                         text-foreground tabular-nums focus:border-accent/50 focus:outline-none"
 						/>
 						<button
 							onClick={commit}
 							disabled={saving}
 							className="px-2.5 py-1.5 rounded-btn text-xs bg-accent/15 text-accent
-												 hover:bg-accent/25 transition-colors disabled:opacity-50"
+                         hover:bg-accent/25 transition-colors disabled:opacity-50"
 						>
 							{saving ? '…' : '保存'}
 						</button>
 						<button
-							onClick={() => { setEditing(false); setHint(null) }}
+							onClick={() => {
+								setEditing(false);
+								setHint(null)
+							}}
 							className="px-2 py-1.5 rounded-btn text-xs bg-elevated text-muted hover:text-foreground transition-colors"
 						>
 							取消
@@ -867,7 +1012,7 @@ function BatchSymbolsRow({
 					<button
 						onClick={() => setEditing(true)}
 						className="shrink-0 px-2.5 py-1 rounded-btn border border-border bg-surface font-mono text-xs
-											 text-foreground tabular-nums hover:border-accent/50 transition-colors"
+                       text-foreground tabular-nums hover:border-accent/50 transition-colors"
 						title="点击修改"
 					>
 						{value} {unit}
@@ -907,14 +1052,12 @@ function ToggleRow({
 			<button
 				onClick={() => onChange(!checked)}
 				disabled={disabled}
-				className={`relative inline-flex h-5 w-9 items-center rounded-full shrink-0 transition-colors duration-200 disabled:opacity-50 ${
-					checked ? 'bg-accent' : 'bg-elevated'
-				}`}
+				className={`relative inline-flex h-5 w-9 items-center rounded-full shrink-0 transition-colors duration-200 disabled:opacity-50 ${checked ? 'bg-accent' : 'bg-elevated'
+					}`}
 			>
 				<span
-					className={`inline-block h-3.5 w-3.5 rounded-full bg-white shadow-sm transition-transform duration-200 ${
-						checked ? 'translate-x-[18px]' : 'translate-x-[3px]'
-					}`}
+					className={`inline-block h-3.5 w-3.5 rounded-full bg-white shadow-sm transition-transform duration-200 ${checked ? 'translate-x-[18px]' : 'translate-x-[3px]'
+						}`}
 				/>
 			</button>
 		</div>

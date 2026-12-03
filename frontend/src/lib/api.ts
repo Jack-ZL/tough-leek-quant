@@ -2008,7 +2008,8 @@ export interface StrategyParamDef {
 	min?: number
 	max?: number
 	step?: number
-	options?: string[]
+	/** 字符串数组为标准口径; 兼容旧策略手写的 {label, value} 对象 */
+	options?: (string | { label?: string; value?: string })[]
 	/** UI 元数据: 分组节标题 (相同组名的相邻参数归并) */
 	group?: string
 	/** UI 元数据: 级联显隐 — 条件成立时显示 (见 ParamVisibleIf) */
@@ -4025,6 +4026,8 @@ export interface Preferences {
 	strategy_monitor_enabled: boolean
 	strategy_monitor_ids: string[]
 	system_notify_enabled: boolean
+	/** 模拟盘成交是否推送到 Webhook (默认 true); 关掉不影响策略告警与竞价推送 */
+	paper_webhook_enabled?: boolean
 	/** 夜间免打扰 (P0-4): 窗口内暂停 webhook/邮件/系统通知; 应用内告警不受影响 */
 	notify_quiet_enabled: boolean
 	/** 免打扰窗口起点 HH:MM (含) */
@@ -5106,6 +5109,16 @@ export const api = {
 			'/api/settings/preferences/quote-interval',
 			{ method: 'PUT', body: JSON.stringify({ interval }) },
 		),
+	auctionStrategyWindow: () =>
+		request<{
+			enabled: boolean; start: string; end: string
+			default_start: string; default_end: string
+		}>('/api/settings/preferences/auction-strategy-window'),
+	updateAuctionStrategyWindow: (payload: { enabled?: boolean; start?: string; end?: string }) =>
+		request<{ enabled: boolean; start: string; end: string }>(
+			'/api/settings/preferences/auction-strategy-window',
+			{ method: 'PUT', body: JSON.stringify(payload) },
+		),
 	intradayRefresh: () => request<{ status: string }>('/api/intraday/refresh', { method: 'POST' }),
 	subscribeQuotes: (clientId: string, symbols: string[]) =>
 		request<{ lease_seconds: number }>(`/api/intraday/subscriptions/${encodeURIComponent(clientId)}`, {
@@ -5339,6 +5352,12 @@ export const api = {
 		}>('/api/settings/preferences/realtime-monitor', {
 			method: 'PUT',
 			body: JSON.stringify(cfg),
+		}),
+	/** 模拟盘成交推送开关 (只停模拟盘, 不动监控规则与竞价推送) */
+	updatePaperWebhook: (enabled: boolean) =>
+		request<{ paper_webhook_enabled: boolean }>('/api/settings/preferences/paper-webhook', {
+			method: 'PUT',
+			body: JSON.stringify({ enabled }),
 		}),
 	updateSystemNotify: (enabled: boolean) =>
 		request<{ system_notify_enabled: boolean }>('/api/settings/preferences/system-notify', {
@@ -6072,7 +6091,7 @@ export const api = {
 		end?: string
 		stop_loss_pct?: number
 		max_hold_days?: number
-		matching?: 'close_t' | 'open_t+1'
+		matching?: 'close_t' | 'open_t' | 'open_t+1'
 		asset_type?: 'stock' | 'etf' | 'index'
 	}) =>
 		request<BacktestResult>('/api/backtest/run', {
@@ -6345,7 +6364,7 @@ export const api = {
 		end?: string | null
 		params?: Record<string, any> | null
 		overrides?: Record<string, any> | null
-		matching?: 'close_t' | 'open_t+1'
+		matching?: 'close_t' | 'open_t' | 'open_t+1'
 		entry_fill?: 'close_t' | 'open_t+1' | null
 		exit_fill?: 'close_t' | 'open_t+1' | 'signal_next_minute' | null
 		fees_pct?: number
@@ -6770,6 +6789,7 @@ export const api = {
 				id: string;
 				label: string;
 				mode: string;
+				market_level?: boolean;
 				time_field?: string | null;
 				granularity?: 'intraday' | 'daily' | null;
 				columns: { name: string; type: string; label: string }[]
@@ -6807,6 +6827,7 @@ export const api = {
 		date_param?: string | null;
 		time_field?: string | null;
 		since_param?: string | null;
+		full_pull_after?: string | null;
 		granularity?: 'auto' | 'intraday' | 'daily';
 		auth?: ExtPullAuth;
 		timeout_seconds?: number;
@@ -8170,6 +8191,8 @@ export interface PullConfig {
 	granularity?: 'auto' | 'intraday' | 'daily'
 	/** 增量续传参数名 (如 "since"): 每次拉取自动带上本地目标日分区时间列最大值, 源只返回其后数据; 需先配置 time_field */
 	since_param?: string | null
+	/** 全量兜底时刻 (HH:MM): 过了该时刻不带增量游标整日重拉一次, 补齐盘中缺口; 依赖 since_param */
+	full_pull_after?: string | null
 	auth?: ExtPullAuth | null
 	/** 单次拉取请求超时 (秒), 默认 30 */
 	timeout_seconds?: number

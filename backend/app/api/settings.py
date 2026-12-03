@@ -982,6 +982,7 @@ def get_preferences() -> dict:
         "notify_quiet_start": preferences.get_notify_quiet_start(),
         "notify_quiet_end": preferences.get_notify_quiet_end(),
         "ai_number_gate_enabled": preferences.get_ai_number_gate_enabled(),
+        "paper_webhook_enabled": preferences.get_paper_webhook_enabled(),
         "feishu_webhook_url": preferences.get_feishu_webhook_url(),
         "feishu_webhook_secret": preferences.get_feishu_webhook_secret(),
         "wecom_webhook_url": preferences.get_wecom_webhook_url(),
@@ -1952,6 +1953,13 @@ class QuoteIntervalIn(BaseModel):
     interval: float
 
 
+class AuctionStrategyWindowIn(BaseModel):
+    """竞价策略评估窗口。字段均可选, 只更新传入项。"""
+    enabled: bool | None = None
+    start: str | None = Field(None, pattern=r"^\d{2}:\d{2}(:\d{2})?$")
+    end: str | None = Field(None, pattern=r"^\d{2}:\d{2}(:\d{2})?$")
+
+
 class SystemNotifyPrefsIn(BaseModel):
     enabled: bool
 
@@ -1971,6 +1979,22 @@ def update_ai_number_gate(req: AiNumberGatePrefsIn) -> dict:
 
     saved = preferences.set_ai_number_gate_enabled(req.enabled)
     return {"ai_number_gate_enabled": saved}
+
+
+class PaperWebhookPrefsIn(BaseModel):
+    enabled: bool
+
+
+@router.put("/preferences/paper-webhook")
+def update_paper_webhook(req: PaperWebhookPrefsIn) -> dict:
+    """模拟盘成交推送开关 — 只影响模拟盘成交的 Webhook, 不动监控规则与竞价推送。
+
+    模拟盘成交不经规则的 webhook_channels 勾选 (成交事件没有规则载体), 只要配了
+    地址就投递。自动跟单频繁时容易把策略告警刷掉, 因此单独给一个开关。
+    """
+    from app.services import preferences
+    saved = preferences.set_paper_webhook_enabled(req.enabled)
+    return {"paper_webhook_enabled": saved}
 
 
 @router.put("/preferences/system-notify")
@@ -2198,7 +2222,7 @@ def test_webhook(req: WebhookTestIn) -> dict:
     """
     from app.services import preferences, webhook_adapter
 
-    title = "TickFlow Stock Panel 推送测试"
+    title = "Tick Stock Panel 推送测试"
     body = "如果你看到这条消息，说明推送配置正确 🎉"
 
     if req.channel == "feishu":
@@ -2445,6 +2469,33 @@ def get_quote_interval(request: Request) -> dict:
         "min_interval": qs.get_min_interval(),
         "max_interval": qs.MAX_INTERVAL,
     }
+
+
+@router.get("/preferences/auction-strategy-window")
+def get_auction_strategy_window_pref() -> dict:
+    """竞价策略评估窗口 (盘前只跑 type=strategy 规则的时段)。
+
+    默认 09:25:30~09:30:00。窗口必须晚于数据源定型时刻, 早于开盘, 才能让竞价
+    策略在开盘前出结果并推送。
+    """
+    from app.services import preferences
+
+    enabled, start, end = preferences.get_auction_strategy_window()
+    return {
+        "enabled": enabled, "start": start, "end": end,
+        "default_start": "09:25:30", "default_end": "09:30:00",
+    }
+
+
+@router.put("/preferences/auction-strategy-window")
+def update_auction_strategy_window_pref(req: AuctionStrategyWindowIn) -> dict:
+    """更新竞价策略评估窗口。字段可选, 只改传入项; 非法时刻归一为默认值。"""
+    from app.services import preferences
+
+    enabled, start, end = preferences.set_auction_strategy_window(
+        enabled=req.enabled, start=req.start, end=req.end,
+    )
+    return {"enabled": enabled, "start": start, "end": end}
 
 
 class TestEndpointIn(BaseModel):

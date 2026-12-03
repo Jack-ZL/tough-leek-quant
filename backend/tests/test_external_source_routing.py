@@ -80,6 +80,13 @@ def _json(response):
     return response.json()
 
 
+def _echo(response, expected):
+    """只核对预期字段: dev P1-12 起 PUT 响应额外返回 realtime_backup_provider
+    (热备备源偏好, 非 capability 字段), 回显是提交选择的超集而非精确相等。"""
+    body = _json(response)
+    return {k: body[k] for k in expected}
+
+
 def _install(client, package):
     files = {"file": ("market-source.zip", package)}
     base = "/api/custom/source-packages"
@@ -155,13 +162,13 @@ def _session(stage, endpoint, day):
             _install(client, _package(1, endpoint, day))
             caps = _json(client.get("/api/settings/capability-matrix"))["capabilities"]
             choices = {c["field"]: NAME for c in caps}
-            assert _json(client.put(route_url, json=choices)) == choices
+            assert _echo(client.put(route_url, json=choices), choices) == choices
             separate = {**choices, "financial_data_provider": "tickflow"}
             assert (
-                _json(client.put(route_url, json={"financial_data_provider": "tickflow"}))
+                _echo(client.put(route_url, json={"financial_data_provider": "tickflow"}), separate)
                 == separate
             )
-            assert _json(client.put(route_url, json={"financial_data_provider": NAME})) == choices
+            assert _echo(client.put(route_url, json={"financial_data_provider": NAME}), choices) == choices
             _verify(client, 1, day)
             _install(client, _package(2, endpoint, day))
             assert packages.read_state(NAME)["pending"] == "2.0.0"
