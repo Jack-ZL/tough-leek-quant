@@ -15,12 +15,12 @@ export type { EngineJobPlan, EngineJobRecord, EngineJobRequest, EngineResearchRe
 const BASE = ''
 
 type RequestOptions = RequestInit & {
-	responseType?: 'json' | 'blob'
-	/** 为 true 时不弹错误 toast（由调用方自行汇总提示，如多图串行队列） */
-	quiet?: boolean
-	/** 请求超时毫秒数; null 关闭。默认 30s — 后端依赖 polars, 偶发挂起时无超时
-	 *  会占满浏览器同源连接池, 拖垮整页所有请求 (表现为全部排队"已停止")。 */
-	timeoutMs?: number | null
+  responseType?: 'json' | 'blob' | 'response'
+  /** 为 true 时不弹错误 toast（由调用方自行汇总提示，如多图串行队列） */
+  quiet?: boolean
+  /** 请求超时毫秒数; null 关闭。默认 30s — 后端依赖 polars, 偶发挂起时无超时
+   *  会占满浏览器同源连接池, 拖垮整页所有请求 (表现为全部排队"已停止")。 */
+  timeoutMs?: number | null
 }
 
 export class ApiError extends Error {
@@ -63,67 +63,68 @@ const COMPUTE_REQUEST_TIMEOUT_MS = 300_000
 const extPullTimeoutMs = (timeoutSeconds?: number) => (timeoutSeconds ?? 30) * 1000 + 10_000
 
 async function request<T>(path: string, init?: RequestOptions): Promise<T> {
-	const { quiet, responseType = 'json', timeoutMs = DEFAULT_REQUEST_TIMEOUT_MS, ...fetchInit } = init ?? {}
-	const isFormData = fetchInit.body instanceof FormData
-	const headers: Record<string, string> = {}
-	if (!isFormData) headers['Content-Type'] = 'application/json'
-	// 合并调用方传入的 headers (此前会被整体覆盖丢弃)
-	Object.assign(headers, fetchInit.headers as Record<string, string> | undefined)
-	// 同时支持调用方主动取消 (如切股 AbortSignal) 与默认防挂起超时:
-	// 只有超时触发时才弹超时提示，调用方主动取消原样抛出 AbortError 供 TanStack Query 静默取消。
-	const callerSignal = fetchInit.signal ?? undefined
-	const ctl = timeoutMs != null ? new AbortController() : undefined
-	const timeoutSeconds = Math.round((timeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS) / 1000)
-	let timedOut = false
-	let timer: number | undefined
-	const onCallerAbort = () => ctl?.abort(callerSignal?.reason)
-	if (ctl) {
-		if (callerSignal?.aborted) {
-			ctl.abort(callerSignal.reason)
-		} else {
-			callerSignal?.addEventListener('abort', onCallerAbort, { once: true })
-			timer = window.setTimeout(() => { timedOut = true; ctl.abort() }, timeoutMs!)
-		}
-	}
-	let res: Response
-	try {
-		res = await fetch(`${BASE}${path}`, {
-			...fetchInit,
-			headers,
-			...(ctl ? { signal: ctl.signal } : {}),
-		})
-	} catch (err) {
-		if (timedOut && err instanceof DOMException && err.name === 'AbortError') {
-			const msg = `请求超时（${timeoutSeconds}s）· ${path.split('?')[0]}`
-			if (!quiet) toast(msg, 'error')
-			throw new ApiError(msg, 0)
-		}
-		throw err
-	} finally {
-		if (timer !== undefined) window.clearTimeout(timer)
-		callerSignal?.removeEventListener('abort', onCallerAbort)
-	}
-	if (!res.ok) {
-		let detail = ''
-		try {
-			const j = JSON.parse(await res.text())
-			const raw = j.detail ?? j.message ?? ''
-			if (Array.isArray(raw)) {
-				// FastAPI 422 校验错误: [{type, loc, msg, input}, ...] → 取 msg 拼接
-				detail = raw.map((e: any) => e?.msg || String(e)).join('; ')
-			} else if (typeof raw === 'string') {
-				detail = raw
-			} else if (raw && typeof raw === 'object') {
-				detail = typeof raw.message === 'string' ? raw.message : JSON.stringify(raw)
-			}
-		} catch { /* ignore */ }
-		const msg = detail || `${res.status} ${res.statusText}`
-		// 401 (未登录/会话过期) 不弹 toast — 由全局认证拦截器统一跳登录页, 避免刷屏
-		if (res.status !== 401 && !quiet) toast(msg, 'error')
-		const retryAfter = Number(res.headers.get('Retry-After'))
-		throw new ApiError(msg, res.status, retryAfter > 0 && Number.isFinite(retryAfter) ? retryAfter * 1000 : undefined)
-	}
-	return (responseType === 'blob' ? res.blob() : res.json()) as Promise<T>
+  const { quiet, responseType = 'json', timeoutMs = DEFAULT_REQUEST_TIMEOUT_MS, ...fetchInit } = init ?? {}
+  const isFormData = fetchInit.body instanceof FormData
+  const headers: Record<string, string> = {}
+  if (!isFormData) headers['Content-Type'] = 'application/json'
+  // 合并调用方传入的 headers (此前会被整体覆盖丢弃)
+  Object.assign(headers, fetchInit.headers as Record<string, string> | undefined)
+  // 同时支持调用方主动取消 (如切股 AbortSignal) 与默认防挂起超时:
+  // 只有超时触发时才弹超时提示，调用方主动取消原样抛出 AbortError 供 TanStack Query 静默取消。
+  const callerSignal = fetchInit.signal ?? undefined
+  const ctl = timeoutMs != null ? new AbortController() : undefined
+  const timeoutSeconds = Math.round((timeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS) / 1000)
+  let timedOut = false
+  let timer: number | undefined
+  const onCallerAbort = () => ctl?.abort(callerSignal?.reason)
+  if (ctl) {
+    if (callerSignal?.aborted) {
+      ctl.abort(callerSignal.reason)
+    } else {
+      callerSignal?.addEventListener('abort', onCallerAbort, { once: true })
+      timer = window.setTimeout(() => { timedOut = true; ctl.abort() }, timeoutMs!)
+    }
+  }
+  let res: Response
+  try {
+    res = await fetch(`${BASE}${path}`, {
+      ...fetchInit,
+      headers,
+      ...(ctl ? { signal: ctl.signal } : {}),
+    })
+  } catch (err) {
+    if (timedOut && err instanceof DOMException && err.name === 'AbortError') {
+      const msg = `请求超时（${timeoutSeconds}s）· ${path.split('?')[0]}`
+      if (!quiet) toast(msg, 'error')
+      throw new ApiError(msg, 0)
+    }
+    throw err
+  } finally {
+    if (timer !== undefined) window.clearTimeout(timer)
+    callerSignal?.removeEventListener('abort', onCallerAbort)
+  }
+  if (!res.ok) {
+    let detail = ''
+    try {
+      const j = JSON.parse(await res.text())
+      const raw = j.detail ?? j.message ?? ''
+      if (Array.isArray(raw)) {
+        // FastAPI 422 校验错误: [{type, loc, msg, input}, ...] → 取 msg 拼接
+        detail = raw.map((e: any) => e?.msg || String(e)).join('; ')
+      } else if (typeof raw === 'string') {
+        detail = raw
+      } else if (raw && typeof raw === 'object') {
+        detail = typeof raw.message === 'string' ? raw.message : JSON.stringify(raw)
+      }
+    } catch { /* ignore */ }
+    const msg = detail || `${res.status} ${res.statusText}`
+    // 401 (未登录/会话过期) 不弹 toast — 由全局认证拦截器统一跳登录页, 避免刷屏
+    if (res.status !== 401 && !quiet) toast(msg, 'error')
+    const retryAfter = Number(res.headers.get('Retry-After'))
+    throw new ApiError(msg, res.status, retryAfter > 0 && Number.isFinite(retryAfter) ? retryAfter * 1000 : undefined)
+  }
+  if (responseType === 'response') return res as T
+  return (responseType === 'blob' ? res.blob() : res.json()) as Promise<T>
 }
 
 // ===== Capabilities =====
@@ -1184,30 +1185,37 @@ export interface PriceLimitInfo {
 	source: 'rule' | 'instrument'
 }
 
-export interface KlineRow {
-	symbol?: string
-	date: string
-	open: number
-	high: number
-	low: number
-	close: number
-	volume?: number
-	/** 图表异动判定使用未复权价格与引擎的当日判定价，不与复权 OHLC 混用。 */
-	raw_low?: number | null
-	raw_close?: number | null
-	limit_down_price?: number | null
-	signal_limit_down_recovery?: boolean | null
-	change_pct?: number
-	ma5?: number | null
-	ma20?: number | null
-	ma60?: number | null
-	macd_dif?: number | null
-	macd_dea?: number | null
-	macd_hist?: number | null
-	rsi_14?: number | null
-	vol_ratio_5d?: number | null
+export interface DailyBatchWindow {
+  asOf: string
+  latestOnly?: boolean
+}
 
-	[key: string]: any
+export interface KlineRow {
+  symbol?: string
+  date: string
+  open: number
+  high: number
+  low: number
+  close: number
+  volume?: number
+  /** 图表异动判定使用未复权价格与引擎的当日判定价，不与复权 OHLC 混用。 */
+  raw_low?: number | null
+  raw_close?: number | null
+  limit_down_price?: number | null
+  signal_limit_up?: boolean | null
+  signal_limit_down?: boolean | null
+  signal_broken_limit_up?: boolean | null
+  signal_limit_down_recovery?: boolean | null
+  change_pct?: number
+  ma5?: number | null
+  ma20?: number | null
+  ma60?: number | null
+  macd_dif?: number | null
+  macd_dea?: number | null
+  macd_hist?: number | null
+  rsi_14?: number | null
+  vol_ratio_5d?: number | null
+  [key: string]: any
 }
 
 export interface QuoteFreshness {
@@ -3787,12 +3795,13 @@ export interface DataSourceTestResult {
 
 /** 插件 Key 保存结果 (先探后存: 无效 Key 返回 ok=false 且不落盘) */
 export interface PluginKeyResult {
-	ok: boolean
-	reason?: string
-	error?: string
-	api_key_masked?: string
-	plugin_available?: boolean
-	plugin?: PluginDataSourceItem | null
+  ok: boolean
+  reason?: string
+  error?: string
+  probe_message?: string | null
+  api_key_masked?: string
+  plugin_available?: boolean
+  plugin?: PluginDataSourceItem | null
 }
 
 export interface DatasetConfig {
@@ -4026,7 +4035,7 @@ export interface Preferences {
 	strategy_monitor_enabled: boolean
 	strategy_monitor_ids: string[]
 	system_notify_enabled: boolean
-	/** 模拟盘成交是否推送到 Webhook (默认 true); 关掉不影响策略告警与竞价推送 */
+	/** 模拟盘成交是否推送到 Webhook (默认 false); 开启只影响模拟盘, 不动策略告警与竞价推送 */
 	paper_webhook_enabled?: boolean
 	/** 夜间免打扰 (P0-4): 窗口内暂停 webhook/邮件/系统通知; 应用内告警不受影响 */
 	notify_quiet_enabled: boolean
@@ -4497,6 +4506,13 @@ export interface StockProfileResponse<T = StockProfileRow> {
 }
 
 // ===== API surface =====
+function listQuoteParams(extColumns?: string, includeEvents = false): string {
+  const params = new URLSearchParams()
+  if (extColumns) params.set('ext_columns', extColumns)
+  if (includeEvents) params.set('include_events', 'true')
+  return params.size ? `?${params}` : ''
+}
+
 export const api = {
 	health: () => request<{ status: string; version: string; mode: string }>('/health'),
 
@@ -5627,10 +5643,11 @@ export const api = {
 		request<KlineDailyLatestResponse>(
 			`/api/kline/daily/latest?symbol=${encodeURIComponent(symbol)}`,
 		),
-	klineDailyBatch: (symbols: string[], days = 12) =>
+	klineDailyBatch: (symbols: string[], days = 12, includeEvents = false, window?: DailyBatchWindow) =>
 		request<{ data: Record<string, KlineRow[]> }>('/api/kline/daily-batch', {
 			method: 'POST',
-			body: JSON.stringify({ symbols, days }),
+			body: JSON.stringify({ symbols, days, as_of: window?.asOf, ...(includeEvents && { include_events: true }),
+				...(window?.latestOnly && { latest_only: true }) }),
 		}),
 	klineMinuteBatch: (symbols: string[], date?: string, preferLocal?: boolean, since?: string) =>
 		request<{
@@ -5898,18 +5915,14 @@ export const api = {
 	watchlistClear: () =>
 		request<{ removed: number }>('/api/watchlist', { method: 'DELETE' }),
 	watchlistQuotes: () => request<{ quotes: Quote[] }>('/api/watchlist/quotes'),
-	watchlistEnriched: (extColumns?: string) =>
+	watchlistEnriched: (extColumns?: string, includeEvents = false) =>
 		request<{
 			rows: any[]
 			as_of: string | null
 			elapsed_ms: number
 			/** 按资产类型的行情日期 (ISO); 缺失 (旧后端) 时前端按不新鲜处理 */
 			dates?: { stock: string | null; etf: string | null; index: string | null; hk?: string | null }
-		}>(
-			extColumns
-				? `/api/watchlist/enriched?ext_columns=${encodeURIComponent(extColumns)}`
-				: '/api/watchlist/enriched',
-		),
+		}>(`/api/watchlist/enriched${listQuoteParams(extColumns, includeEvents)}`),
 	watchlistPrepare: (symbols: string[]) => request<{ results: WatchlistPrepareResult[] }>(
 		'/api/watchlist/prepare',
 		{ method: 'POST', body: JSON.stringify({ symbols }), timeoutMs: COMPUTE_REQUEST_TIMEOUT_MS, quiet: true },
@@ -5971,24 +5984,18 @@ export const api = {
 		),
 	screenerCachedSummary: (taskId?: string) =>
 		request<ScreenerCachedSummary>('/api/screener/cached-summary' + (taskId ? `?task_id=${encodeURIComponent(taskId)}` : '')),
-	screenerCachedResult: (strategyId: string, extColumns?: string) =>
+	screenerCachedResult: (strategyId: string, extColumns?: string, includeEvents = false) =>
 		request<ScreenerCachedResult>(
-			extColumns
-				? `/api/screener/cached-result/${encodeURIComponent(strategyId)}?ext_columns=${encodeURIComponent(extColumns)}`
-				: `/api/screener/cached-result/${encodeURIComponent(strategyId)}`,
+			`/api/screener/cached-result/${encodeURIComponent(strategyId)}${listQuoteParams(extColumns, includeEvents)}`,
 		),
-	screenerCached: (extColumns?: string) =>
+	screenerCached: (extColumns?: string, includeEvents = false) =>
 		request<{
 			as_of: string | null;
 			results: Record<string, { total: number; as_of: string; rows: any[] }>;
 			today_ever_matched: Record<string, string[]> | null;
 			today_ever_rows: Record<string, Record<string, any>> | null;
 			updated_at: number | null
-		}>(
-			extColumns
-				? `/api/screener/cached?ext_columns=${encodeURIComponent(extColumns)}`
-				: '/api/screener/cached',
-		),
+		}>(`/api/screener/cached${listQuoteParams(extColumns, includeEvents)}`),
 	// 全市场轻量行情快照 (概念/行业板块页、维度成分股弹窗)。
 	// 🔴 market 是**必填**参数: 缺省值会让 `queryFn: api.marketSnapshot` 这种直接把
 	// 函数交给 react-query 的写法把 QueryFunctionContext 当 market 传进去 (静默变成
@@ -6619,6 +6626,14 @@ export const api = {
 	// 含 'secrets' 才导出/导入密钥, 不含则该类别跳过。
 	configBackupExportUrl: (categoryKeys: readonly string[]) =>
 		`/api/config-backup/export?categories=${encodeURIComponent(categoryKeys.join(','))}`,
+
+	configBackupExport: async (categoryKeys: readonly string[]) => {
+		const response = await request<Response>(api.configBackupExportUrl(categoryKeys), {
+			responseType: 'response', timeoutMs: 120_000, quiet: true,
+		})
+		const filename = response.headers.get('Content-Disposition')?.match(/filename="([^"]+)"/i)?.[1]
+		return { blob: await response.blob(), filename: filename ?? 'tsp-config-backup.zip' }
+	},
 
 	configBackupInspect: (file: File) => {
 		const fd = new FormData()

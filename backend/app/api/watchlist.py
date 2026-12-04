@@ -16,6 +16,7 @@ from app.db_safe import quote_ident
 from app.market import Market, is_hk_symbol, rules_for
 from app.market_time import CN_TZ, cn_today
 from app.price_limits import (
+    daily_candle_events,
     polars_is_risk_warning_name,
     polars_limit_price,
     polars_price_limit_pct,
@@ -575,6 +576,7 @@ def _latest_watchlist_rows(frame: pl.DataFrame, symbols: list[str]) -> pl.DataFr
 def watchlist_enriched(
     request: Request,
     ext_columns: str | None = Query(None, description="逗号分隔的 ext 列: config_id.field_name"),
+    include_events: bool = False,
 ):
     """自选 enriched 数据 — 直接从 enriched 最新日读取, 无重计算。
 
@@ -730,7 +732,8 @@ def watchlist_enriched(
 
     # 选择内置需要的列
     keep = [c for c in _WATCHLIST_COLS + ["name", "float_shares", "asset_type", "prepared_daily"] if c in df.columns]
-    df = df.select(keep)
+    # K 线保留引擎判定价（含容差、无价格限制日），展示列的跌停价稍后按昨收现算。
+    df = df.select(*keep, daily_candle_events(df)) if include_events else df.select(keep)
 
     # 每行自带行情延时分钟数。港股免费源是**交易所授权的延时行情**, 属正常状态而非
     # 故障, 前端 QuoteDelayBadge 据此出中性色角标 (刻意不复用 QuoteFreshnessBadge —

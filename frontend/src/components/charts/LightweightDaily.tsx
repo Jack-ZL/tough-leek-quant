@@ -6,6 +6,7 @@ import { CHART_COLORS as C, lineData, validDailyRows, type PlotSeries } from '@/
 import { fmtVolume, fmtPct, pricePrecision } from '@/lib/format'
 import { CHART_LAYOUT, plotPaneHeights } from '@/lib/chart-layout'
 import { useTheme, type Theme } from '@/lib/theme'
+import { EVENT_COLORS, eventBodyColor } from '@/lib/daily-candle-events'
 import { FinancialPlot } from './FinancialPlot'
 import type { AnnotationData } from './ChartAnnotations'
 import { indicatorPaneDrawings, indicatorPlotSeries, indicatorReadouts } from '@/lib/custom-chart-indicators'
@@ -32,26 +33,12 @@ const bollFields = [['boll_upper', '上轨', 'pink'], ['ma20', '中轨', 'orange
 const price = (v: number | null | undefined, digits = 2) => v != null && Number.isFinite(v)
 	? (Number(v.toFixed(digits)) === 0 ? 0 : v).toFixed(digits) : '—'
 const volume = (v: number | null | undefined) => v != null && Number.isFinite(v) && v >= 0 ? fmtVolume(v) : '—'
-const EVENT_COLORS = {
-	limit_up: { body: { dark: '#FACC15', light: '#CA8A04' }, label: { dark: '#FACC15', light: '#A16207' } },
-	limit_down: { body: { dark: '#22D3EE', light: '#0891B2' }, label: { dark: '#67E8F9', light: '#0E7490' } },
-	limit_down_recovery: {
-		body: { dark: '#60A5FA', light: '#2563EB' }, bullBody: { dark: '#2DD4BF', light: '#0D9488' },
-		label: { dark: '#93C5FD', light: '#1D4ED8' }, bullLabel: { dark: '#5EEAD4', light: '#0F766E' }
-	},
-	broken_limit_up: {
-		body: { dark: '#8B5CF6', light: '#7C3AED' }, bullBody: { dark: '#E879F9', light: '#C026D3' },
-		label: { dark: '#A78BFA', light: '#7C3AED' }
-	},
-} as const
 type EventMarker = ChartMarker & { event: NonNullable<ChartMarker['event']> }
 const isEvent = (marker: ChartMarker): marker is EventMarker => marker.event === 'limit_up' || marker.event === 'broken_limit_up' || marker.event === 'limit_down' || marker.event === 'limit_down_recovery'
 const EVENT_PRIORITY = { limit_down: 3, broken_limit_up: 2, limit_up: 1, limit_down_recovery: 0 } as const
-const eventBodyColor = (event: EventMarker, row: OHLC, theme: Theme) => (event.event === 'broken_limit_up' || event.event === 'limit_down_recovery') && row.close > row.open
-	? EVENT_COLORS[event.event].bullBody[theme] : EVENT_COLORS[event.event].body[theme]
 const eventTextColor = (event: EventMarker, row: OHLC, theme: Theme) => event.event === 'limit_down_recovery'
 	? EVENT_COLORS.limit_down_recovery[row.close > row.open ? 'bullLabel' : 'label'][theme]
-	: event.event === 'limit_down' ? EVENT_COLORS.limit_down.label[theme] : eventBodyColor(event, row, theme)
+	: event.event === 'limit_down' ? EVENT_COLORS.limit_down.label[theme] : eventBodyColor(event.event, row, theme)
 
 export function LightweightDaily({
 	data,
@@ -109,7 +96,7 @@ export function LightweightDaily({
 				const event = showMarkers && markerStyle === 'candle' ? events.get(r.date) : undefined
 				return {
 					time: r.date, open: r.open, high: r.high, low: r.low, close: r.close,
-					...(event ? { color: eventBodyColor(event, r, theme) } : {}),
+					...(event ? { color: eventBodyColor(event.event, r, theme) } : {}),
 				}
 			})
 		}]
@@ -243,12 +230,14 @@ export function LightweightDaily({
 				<div className="mt-1 flex min-h-4 flex-wrap gap-x-4 gap-y-1 text-[10px]">
 					{showMA && maFields.map(([field, token]) =>
 						<span key={field} style={{ color: color(token) }}>{field.toUpperCase()} {price(current?.[field], precision)}</span>)}
-					{activeIndicators.includes('boll') && <span className="inline-flex flex-wrap gap-x-3" aria-label="BOLL 读数">
-						<span className="text-muted">BOLL</span>
-						{bollFields.map(([field, label, token]) =>
-							<span key={field} style={{ color: color(token) }}>{`${label} ${price(current?.[field], precision)}`}</span>)}
-					</span>}
-					{customMain.flat().map((item, index) => <span key={index} style={{ color: item.color }}>{item.text}</span>)}
+					{activeIndicators.includes('boll') &&
+						<span className="inline-flex flex-wrap gap-x-3" aria-label="BOLL 读数">
+							<span className="text-muted">BOLL</span>
+							{bollFields.map(([field, label, token]) =>
+								<span key={field} style={{ color: color(token) }}>{`${label} ${price(current?.[field], precision)}`}</span>)}
+						</span>}
+					{customMain.flat().map((item, index) =>
+						<span key={index} style={{ color: item.color }}>{item.text}</span>)}
 					{index >= 0 && previous &&
 						<span className="text-secondary">至今 <span style={{ color: rows.at(-1)!.close >= previous.close ? C.up : C.down }}>{fmtPct(rows.at(-1)!.close / previous.close - 1)}</span> · 周期 {rows.length - index}</span>}
 				</div>

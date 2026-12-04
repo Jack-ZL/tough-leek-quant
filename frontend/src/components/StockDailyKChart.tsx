@@ -12,8 +12,14 @@ import type {
 	OHLC,
 	VolumeCompareConfig
 } from '@/lib/chart-types'
-import { DEFAULT_VOLUME_COMPARE, normalizeVolumeCompare, OVERLAY_INDICATORS, SUB_CHART_META } from '@/lib/chart-indicators'
+import {
+	DEFAULT_VOLUME_COMPARE,
+	normalizeVolumeCompare,
+	OVERLAY_INDICATORS,
+	SUB_CHART_META
+} from '@/lib/chart-indicators'
 import { CHART_LAYOUT, dailyChartHeight } from '@/lib/chart-layout'
+import { dailyCandleEvent, EVENT_COLORS } from '@/lib/daily-candle-events'
 
 const EChartsCandlestick = lazy(() => import('./EChartsCandlestick').then(m => ({ default: m.EChartsCandlestick })))
 const LightweightDaily = lazy(() => import('./charts/LightweightDaily').then(m => ({ default: m.LightweightDaily })))
@@ -94,41 +100,22 @@ export function toOHLC(rows: KlineRow[]): OHLC[] {
 		}))
 }
 
-function isRecoveredLimitDown(row: KlineRow): boolean {
-	// 旧信号定义只涵盖收阳；图表用引擎判定价识别两种阴阳，不改用户的策略信号。
-	if (row.limit_down_price === undefined) return row.signal_limit_down_recovery === true
-	const { raw_low: low, raw_close: close, limit_down_price: limit } = row
-	return [low, close, limit].every(value => typeof value === 'number' && Number.isFinite(value) && value > 0)
-		&& low! <= limit! && close! > limit!
-}
-
 function buildLimitMarkers(rows: KlineRow[], includeLimitDown: boolean): ChartMarker[] {
 	const markers: ChartMarker[] = []
 	for (const r of rows) {
+		const event = dailyCandleEvent(r, includeLimitDown)
+		if (!event) continue
 		const date = typeof r.date === 'string' ? r.date.slice(0, 10) : String(r.date)
-		if (includeLimitDown && r.signal_limit_down) {
-			markers.push({ date, kind: 'sell', above: false, color: '#22D3EE', label: '跌', event: 'limit_down' })
-		} else if (r.signal_broken_limit_up) {
-			markers.push({ date, kind: 'neutral', above: true, color: '#8B5CF6', label: '炸', event: 'broken_limit_up' })
-		} else if (r.signal_limit_up) {
+		const color = EVENT_COLORS[event].body.dark
+		if (event === 'limit_down') {
+			markers.push({ date, kind: 'sell', above: false, color, label: '跌', event })
+		} else if (event === 'broken_limit_up') {
+			markers.push({ date, kind: 'neutral', above: true, color, label: '炸', event })
+		} else if (event === 'limit_up') {
 			const boards: number = r.consecutive_limit_ups ?? 1
-			markers.push({
-				date,
-				kind: 'buy',
-				above: true,
-				color: '#FACC15',
-				label: boards <= 1 ? '板' : String(boards),
-				event: 'limit_up'
-			})
-		} else if (includeLimitDown && isRecoveredLimitDown(r)) {
-			markers.push({
-				date,
-				kind: 'neutral',
-				above: false,
-				color: '#60A5FA',
-				label: '翘',
-				event: 'limit_down_recovery'
-			})
+			markers.push({ date, kind: 'buy', above: true, color, label: boards <= 1 ? '板' : String(boards), event })
+		} else {
+			markers.push({ date, kind: 'neutral', above: false, color, label: '翘', event })
 		}
 	}
 	return markers
@@ -336,43 +323,43 @@ export function StockDailyKChart({
 				</div>
 			)}
 			<div className={alignedLayout ? 'stock-chart-body' : undefined}>
-			{kline.isLoading && <div className="stock-chart-full-state text-sm text-muted py-4">加载中…</div>}
-			{kline.isError && <div className="text-sm text-danger py-2">日K加载失败</div>}
-			{!kline.isLoading && !kline.isError && (kline.data?.rows?.length ?? 0) > 0 && rows.length === 0 && (
-				<div className="text-sm text-danger py-2">数据格式异常，请刷新页面</div>
-			)}
-			{/* 空态即契约(方案 §8 规则 3): 有 emptyHint 才渲染 —— 缺省调用方(A 股)保持旧行为。
-			    与上面「数据格式异常」互斥: 那条是「有原始行但全部无效」, 这条是「一行都没有」。 */}
-			{emptyHint && !kline.isLoading && !kline.isError && (kline.data?.rows?.length ?? 0) === 0 && (
-				<div className="text-sm text-muted py-4 max-w-[60ch] leading-relaxed">{emptyHint}</div>
-			)}
-			{(rows.length > 0 || customChart) && (
-				<Suspense fallback={
-					<div className="stock-chart-full-state flex items-center justify-center text-xs text-muted" style={{ height }}>正在加载图表…</div>}>
-					<Chart
-						alignedLayout={alignedLayout}
-						data={rows}
-						{...(customChart
-							? { indicatorRows: kline.data?.rows, indicatorRevision: kline.dataUpdatedAt }
-							: { activeIndicators, showMA, volumeCompare })}
-						markers={allMarkers}
-						ranges={ranges}
-						priceLines={priceLines}
-						height={chartHeight - (renderer === 'lightweight' ? CHART_LAYOUT.toolbar : 22)}
-						showInfoBar={showInfoBar}
-						showMarkers={showMarkers}
-						markerStyle={renderer === 'lightweight' ? markerStyle : undefined}
-						stockInfo={stockInfo}
-						assetType={kline.data?.asset_type}
-						symbol={symbol}
-						linkedPrice={linkedPrice}
-						onDateClick={onDateClick}
-						onPriceDoubleClick={onPriceDoubleClick}
-						visibleBars={visibleBars ?? (renderer === 'lightweight' ? undefined : 60)}
-						addedDate={showAddedMark ? addedDate : null}
-					/>
-				</Suspense>
-			)}
+				{kline.isLoading && <div className="stock-chart-full-state text-sm text-muted py-4">加载中…</div>}
+				{kline.isError && <div className="text-sm text-danger py-2">日K加载失败</div>}
+				{!kline.isLoading && !kline.isError && (kline.data?.rows?.length ?? 0) > 0 && rows.length === 0 && (
+					<div className="text-sm text-danger py-2">数据格式异常，请刷新页面</div>
+				)}
+				{/* 空态即契约(方案 §8 规则 3): 有 emptyHint 才渲染 —— 缺省调用方(A 股)保持旧行为。
+				 与上面「数据格式异常」互斥: 那条是「有原始行但全部无效」, 这条是「一行都没有」。 */}
+				{emptyHint && !kline.isLoading && !kline.isError && (kline.data?.rows?.length ?? 0) === 0 && (
+					<div className="text-sm text-muted py-4 max-w-[60ch] leading-relaxed">{emptyHint}</div>
+				)}
+				{(rows.length > 0 || customChart) && (
+					<Suspense fallback={
+						<div className="stock-chart-full-state flex items-center justify-center text-xs text-muted" style={{ height }}>正在加载图表…</div>}>
+						<Chart
+							alignedLayout={alignedLayout}
+							data={rows}
+							{...(customChart
+								? { indicatorRows: kline.data?.rows, indicatorRevision: kline.dataUpdatedAt }
+								: { activeIndicators, showMA, volumeCompare })}
+							markers={allMarkers}
+							ranges={ranges}
+							priceLines={priceLines}
+							height={chartHeight - (renderer === 'lightweight' ? CHART_LAYOUT.toolbar : 22)}
+							showInfoBar={showInfoBar}
+							showMarkers={showMarkers}
+							markerStyle={renderer === 'lightweight' ? markerStyle : undefined}
+							stockInfo={stockInfo}
+							assetType={kline.data?.asset_type}
+							symbol={symbol}
+							linkedPrice={linkedPrice}
+							onDateClick={onDateClick}
+							onPriceDoubleClick={onPriceDoubleClick}
+							visibleBars={visibleBars ?? (renderer === 'lightweight' ? undefined : 60)}
+							addedDate={showAddedMark ? addedDate : null}
+						/>
+					</Suspense>
+				)}
 			</div>
 		</div>
 	)

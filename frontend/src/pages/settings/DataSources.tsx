@@ -557,21 +557,23 @@ export function PluginKeyConfig({ plugin }: { plugin: PluginDataSourceItem }) {
 		onError: (e: Error) => toast(`保存失败: ${e.message}`, 'error'),
 	})
 
-	const clear = useMutation({
-		mutationFn: () => api.clearPluginKey(plugin.name),
-		onSuccess: (data) => {
-			invalidate()
-			if (data.ok) {
-				toast(
-					data.plugin_available
-						? '已清除界面配置的 Key(.env 中的同名变量仍然生效)'
-						: 'Key 已清除,插件不再可用',
-					'success',
-				)
-			}
-		},
-		onError: (e: Error) => toast(`清除失败: ${e.message}`, 'error'),
-	})
+  const clear = useMutation({
+    mutationFn: () => api.clearPluginKey(plugin.name),
+    onSuccess: (data) => {
+      invalidate()
+      if (data.ok) {
+        save.reset()
+        setSaved(false)
+        toast(
+          data.plugin_available
+            ? '已清除界面配置的 Key(.env 中的同名变量仍然生效)'
+            : 'Key 已清除,插件不再可用',
+          'success',
+        )
+      }
+    },
+    onError: (e: Error) => toast(`清除失败: ${e.message}`, 'error'),
+  })
 
 	return (
 		<div>
@@ -635,62 +637,62 @@ export function PluginKeyConfig({ plugin }: { plugin: PluginDataSourceItem }) {
 				)}
 			</div>
 
-			{/* 输入 */}
-			<form
-				onSubmit={(e) => {
-					e.preventDefault();
-					if (keyInput.trim()) save.mutate()
-				}}
-				className="space-y-2"
-			>
-				<div className="relative">
-					<input
-						aria-label={`${plugin.display_name} API Key`}
-						type={revealing ? 'text' : 'password'}
-						placeholder={plugin.available ? '粘贴新 Key 替换当前' : `粘贴 ${plugin.display_name} API Key`}
-						value={keyInput}
-						onChange={(e) => {
-							setKeyInput(e.target.value);
-							if (saved) setSaved(false)
-						}}
-						autoComplete="off"
-						className="w-full px-3 py-2 pr-9 rounded-input bg-base border border-border text-sm font-mono focus:outline-none focus:border-accent transition-colors duration-150 ease-smooth"
-					/>
-					<button
-						type="button"
-						onClick={() => setRevealing((v) => !v)}
-						className="absolute right-2 top-1/2 -translate-y-1/2 text-muted hover:text-foreground transition-colors duration-150 ease-smooth"
-						tabIndex={-1}
-						aria-label={revealing ? '隐藏' : '显示'}
-					>
-						{revealing ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
-					</button>
-				</div>
-				<button
-					type="submit"
-					disabled={save.isPending || (!keyInput.trim() && !saved)}
-					className="w-full h-9 rounded-xl bg-accent text-white text-sm font-semibold flex items-center justify-center gap-2 hover:bg-accent/90 disabled:opacity-40 transition-all"
-				>
-					{save.isPending ? <Loader2 className="h-4 w-4 animate-spin" /> : saved ? <Check className="h-4 w-4" /> :
-						<Save className="h-4 w-4" />}
-					{save.isPending ? '验证中...' : saved ? '已保存' : '保存并检测'}
-				</button>
-			</form>
+      {/* 输入 */}
+      <form
+        onSubmit={(e) => { e.preventDefault(); if (keyInput.trim()) save.mutate() }}
+        className="space-y-2"
+      >
+        <div className="relative">
+          <input
+            aria-label={`${plugin.display_name} API Key`}
+            type={revealing ? 'text' : 'password'}
+            placeholder={plugin.available ? '粘贴新 Key 替换当前' : `粘贴 ${plugin.display_name} API Key`}
+            value={keyInput}
+            onChange={(e) => {
+              setKeyInput(e.target.value)
+              if (saved) setSaved(false)
+              if (save.isSuccess || save.isError) save.reset()
+            }}
+            autoComplete="off"
+            className="w-full px-3 py-2 pr-9 rounded-input bg-base border border-border text-sm font-mono focus:outline-none focus:border-accent transition-colors duration-150 ease-smooth"
+          />
+          <button
+            type="button"
+            onClick={() => setRevealing((v) => !v)}
+            className="absolute right-2 top-1/2 -translate-y-1/2 text-muted hover:text-foreground transition-colors duration-150 ease-smooth"
+            tabIndex={-1}
+            aria-label={revealing ? '隐藏' : '显示'}
+          >
+            {revealing ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+          </button>
+        </div>
+        <button
+          type="submit"
+          disabled={save.isPending || (!keyInput.trim() && !saved)}
+          className="w-full h-9 rounded-xl bg-accent text-white text-sm font-semibold flex items-center justify-center gap-2 hover:bg-accent/90 disabled:opacity-40 transition-all"
+        >
+          {save.isPending ? <Loader2 className="h-4 w-4 animate-spin" /> : saved ? <Check className="h-4 w-4" /> : <Save className="h-4 w-4" />}
+          {save.isPending ? '验证中...' : saved ? '已保存' : '保存并检测'}
+        </button>
+      </form>
 
-			{/* 无效 Key —— 先探后存: 探测失败时不存储 */}
-			{save.data && !save.data.ok && (
-				<div className="mt-3 text-xs text-danger flex items-center gap-1.5">
-					<AlertCircle className="h-3 w-3 shrink-0" />
-					{save.data.error || 'Key 无效,未保存'}
-				</div>
-			)}
-			{save.isError && (
-				<div className="mt-3 text-xs text-danger">
-					保存失败:{String((save.error as Error).message)}
-				</div>
-			)}
-		</div>
-	)
+      {save.data?.ok && save.data.probe_message && (
+        <p className="mt-3 text-xs text-secondary" role="status">{save.data.probe_message}</p>
+      )}
+      {/* 无效 Key —— 先探后存: 探测失败时不存储 */}
+      {save.data && !save.data.ok && (
+        <div className="mt-3 text-xs text-danger flex items-center gap-1.5" role="alert">
+          <AlertCircle className="h-3 w-3 shrink-0" />
+          {save.data.error || '验证失败，Key 未保存'}
+        </div>
+      )}
+      {save.isError && (
+        <div className="mt-3 text-xs text-danger">
+          保存失败:{String((save.error as Error).message)}
+        </div>
+      )}
+    </div>
+  )
 }
 
 /** 能力芯片: 三态 — 服务中(高亮+勾) / 已适配(灰) / 档位锁定(锁, 仅 TickFlow)。
