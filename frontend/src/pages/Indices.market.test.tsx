@@ -284,4 +284,33 @@ describe('URL ↔ 全局市场 store 双向对齐', () => {
     expect(search()).toBe('')
     expect(getMarket()).toBe('CN')
   })
+
+  it('🔴 侧栏切换(只写 store)在指数页: 切港股后再切回 A 股不得被旧 URL 打回', async () => {
+    // 回归: 侧栏切换器只写 store。切港股后 URL 被补上 market=HK, 再点「A股」时
+    // 若对齐 effect 仍按「URL 优先」把 HK 写回 store, 侧栏切换器等于点不动。
+    await renderWithProbe('/indices')
+    await act(async () => { setMarket('HK') })
+    for (let i = 0; i < 5; i++) {
+      await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)) })
+    }
+    expect(search()).toContain('market=HK')
+    expect(tab('港股')).toBe(true)
+    await act(async () => { setMarket('CN') })
+    for (let i = 0; i < 5; i++) {
+      await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)) })
+    }
+    expect(getMarket()).toBe('CN')
+    expect(tab('A股')).toBe(true)
+    expect(search()).not.toContain('market=HK')
+    expect(text()).toContain('上证指数')
+    // 跨市场代码空间不通用: 不得拿港股标的查 A 股日K
+    for (const call of mocks.indexDaily.mock.calls) expect(call[0]).not.toBe('HSI')
+  })
+
+  it('🔴 分享链接 ?market=HK&symbol=HSI 进入: 回写 store 但保留 symbol', async () => {
+    await renderWithProbe('/indices?market=HK&symbol=HSI')
+    expect(getMarket()).toBe('HK')
+    expect(search()).toContain('symbol=HSI')
+    expect(mocks.hkIndexDaily.mock.calls[0][0]).toBe('HSI')
+  })
 })

@@ -2102,6 +2102,38 @@ class KlineRepository:
             df = df.select(existing)
         return df
 
+    def get_hk_index_daily(
+        self, symbol: str, start: date | None = None, end: date | None = None
+    ) -> pl.DataFrame:
+        """港股指数日K — 原始窄表 + 读时重算通用指标 (**升序**)。
+
+        与 :meth:`get_index_daily` 同构: 左边界前扩 150 天预热, 使窗口首行的
+        MA60/MACD 也有完整历史可算; 指标走通用链路 (无复权/换手/涨跌停等个股列)。
+        读 ``kline_hk_index_daily`` 原始表而非 enriched 窄表: MA/MACD 本就不落存储
+        (ENRICHED_STORAGE_COLS 契约), 且原始表每次同步必写, 不依赖 enriched 同轮产出。
+        """
+        from datetime import timedelta
+
+        warmup_start = start - timedelta(days=150) if start is not None else None
+        try:
+            lf = scan_daily_parquet(
+                parquet_glob(self.store.data_dir / "kline_hk_index_daily")
+            ).filter(pl.col("symbol") == symbol)
+            if warmup_start is not None:
+                lf = lf.filter(pl.col("date") >= warmup_start)
+            if end is not None:
+                lf = lf.filter(pl.col("date") <= end)
+            df = guarded_collect(lf.sort("date"), priority="interactive")
+        except Exception as e:  # noqa: BLE001
+            logger.debug("港股指数日K读取失败 (%s): %s", symbol, e)
+            return pl.DataFrame()
+        if df.is_empty():
+            return df
+        df = self._compute_index_enriched_range(df)
+        if start is not None:
+            df = df.filter(pl.col("date") >= start)
+        return df
+
     def get_daily_asset(
         self,
         asset_type: str,

@@ -621,6 +621,61 @@ def test_index_daily_honours_date_window(env):
     assert [r["date"] for r in j["rows"]] == ["2026-11-13"]
 
 
+def _hsi_series(n: int) -> list[list]:
+    """n 根连续工作日日K (收盘线性上行), 末根钉在 2026-11-13 (避开陈旧停更折叠)。
+
+    行布局与腾讯一致: [date, open, close, high, low, volume]。
+    """
+    dates: list[dt.date] = []
+    d = dt.date(2026, 11, 13)
+    while len(dates) < n:
+        if d.weekday() < 5:
+            dates.append(d)
+        d -= dt.timedelta(days=1)
+    dates.reverse()
+    return [
+        [
+            day.isoformat(),
+            f"{20000.0 + i * 10 - 5:.2f}", f"{20000.0 + i * 10:.2f}",
+            f"{20000.0 + i * 10 + 8:.2f}", f"{20000.0 + i * 10 - 9:.2f}",
+            "1000000",
+        ]
+        for i, day in enumerate(dates)
+    ]
+
+
+def test_index_daily_rows_carry_recomputed_indicators(env):
+    """🔴 回归: 指标列不得整列缺失 (曾导致指数页 MA 图例在、均线不画)。
+
+    旧实现只 SELECT OHLCV, ma*/macd_* 从不返回。指标读时重算后,
+    最新一根 (DESC 首行) 的 MA5/MA60 必须等于对应收盘均值。
+    """
+    client, repo, _ = env
+    rows = _hsi_series(80)
+    index_sync_hk.sync_hk_index_daily(repo, symbols=["HSI"], client=FakeTencent({"HSI": rows}))
+    j = client.get("/api/hk/index_daily", params={"symbol": "HSI"}).json()
+    assert len(j["rows"]) == 80
+    closes = [float(r[2]) for r in rows]
+    last = j["rows"][0]  # DESC
+    assert last["ma5"] == pytest.approx(sum(closes[-5:]) / 5)
+    assert last["ma60"] == pytest.approx(sum(closes[-60:]) / 60)
+    assert last["macd_hist"] is not None
+
+
+def test_index_daily_window_keeps_indicator_warmup(env):
+    """窗口左边界截断历史时, 窗口首行 MA60 仍须有值 (读时前扩 150 天预热)。"""
+    client, repo, _ = env
+    rows = _hsi_series(80)
+    index_sync_hk.sync_hk_index_daily(repo, symbols=["HSI"], client=FakeTencent({"HSI": rows}))
+    j = client.get(
+        "/api/hk/index_daily", params={"symbol": "HSI", "start": rows[70][0]}
+    ).json()
+    assert [r["date"] for r in j["rows"]] == [r[0] for r in rows[70:]][::-1]
+    closes = [float(r[2]) for r in rows]
+    first_in_window = j["rows"][-1]  # DESC → 末元素即窗口首行 (第 71 根)
+    assert first_in_window["ma60"] == pytest.approx(sum(closes[11:71]) / 60)
+
+
 def test_sync_index_daily_route_reports_three_state(env, monkeypatch):
     """路由把 service 的 ``(written, failed)`` 翻成 ok/partial/empty 三态。"""
     client, _, _ = env

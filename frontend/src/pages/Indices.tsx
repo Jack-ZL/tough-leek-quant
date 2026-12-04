@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Activity, Loader2, Lock, RefreshCw } from 'lucide-react'
@@ -10,7 +10,7 @@ import { PageHeader } from '@/components/PageHeader'
 import { LightweightDaily } from '@/components/charts/LightweightDaily'
 import { LightweightIntraday } from '@/components/charts/LightweightIntraday'
 import { QuoteDelayBadge } from '@/components/QuoteDelayBadge'
-import { DEFAULT_MARKET, MARKETS, normalizeMarket, type Market } from '@/lib/market'
+import { MARKETS, normalizeMarket, type Market } from '@/lib/market'
 import { marketContent, type CoreIndex } from '@/lib/marketContent'
 import { indexPageParams, indexSource, type IndexChartRow } from '@/lib/index-market-adapter'
 import { setMarket, useMarket } from '@/lib/marketStore'
@@ -99,19 +99,31 @@ export function Indices() {
 	}, [selected, symbolParam])
 
 	// URL ↔ 全局市场 store 双向对齐 (两个方向都必须幂等, 否则会互相触发成死循环):
-	//  - URL 显式带 market → 以 URL 为准, 回写 store, 让侧栏指数条与本页同市场;
-	//  - URL 没带但 store 已是港股 → 用 replace 把 market 补进 URL, 否则这条链接
-	//    分享/刷新出去会静默退回 A 股(用户明明在侧栏切了港股)。
+	//  - 首次进入/分享链接 (store 未变) 且 URL 显式带 market → 以 URL 为准, 回写 store;
+	//  - store 刚变 (侧栏切换器只写 store 不写 URL) 或 URL 未声明 market → URL 跟随 store。
+	// 🔴 必须区分这两个方向: 侧栏切港股后 URL 被补上 market=HK, 此时再点侧栏「A股」
+	// 只改 store; 若仍按「URL 优先」处理, 旧 URL 里的 HK 会立刻把 store 打回港股 ——
+	// 侧栏切换器在指数页上等于点不动 (回归见 Indices.market.test.tsx)。
+	const prevGlobalMarket = useRef(globalMarket)
 	useEffect(() => {
-		if (urlMarket != null) {
-			const fromUrl = normalizeMarket(urlMarket)
-			if (fromUrl !== globalMarket) setMarket(fromUrl)
+		const storeChanged = prevGlobalMarket.current !== globalMarket
+		prevGlobalMarket.current = globalMarket
+		if (urlMarket != null && normalizeMarket(urlMarket) === globalMarket) return
+		if (urlMarket != null && !storeChanged) {
+			setMarket(normalizeMarket(urlMarket))
 			return
 		}
-		if (globalMarket !== DEFAULT_MARKET) {
-			setSearchParams(indexPageParams(globalMarket, symbolParam || undefined), { replace: true })
+		const desired = indexPageParams(globalMarket, storeChanged ? undefined : (symbolParam || undefined))
+		if (new URLSearchParams(desired).toString() !== searchParams.toString()) {
+			if (storeChanged) {
+				// 跨市场代码空间不通用, 与页内 selectMarket 同样清掉选中标的。
+				setSelected('')
+				setSelectedDate(null)
+				setLinkedPrice(null)
+			}
+			setSearchParams(desired, { replace: true })
 		}
-	}, [urlMarket, globalMarket, symbolParam, setSearchParams])
+	}, [urlMarket, globalMarket, symbolParam, searchParams, setSearchParams])
 
 	const selectIndex = (symbol: string) => {
 		setSelected(symbol)

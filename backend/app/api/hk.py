@@ -49,6 +49,17 @@ logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/hk", tags=["hk"])
 
+# 指数日K响应列 = OHLCV + 图表消费的指标列 (frontend IndexChartRow 契约)。
+# 指标读时重算, 不落存储; 只暴露图表用列, 避免整帧 enriched 列白白序列化。
+_HK_INDEX_DAILY_COLUMNS = [
+    "symbol", "date", "open", "high", "low", "close", "volume",
+    "ma5", "ma10", "ma20", "ma60",
+    "macd_dif", "macd_dea", "macd_hist",
+    "rsi_6", "rsi_14", "rsi_24",
+    "kdj_k", "kdj_d", "kdj_j",
+    "boll_upper", "boll_lower",
+]
+
 
 class HkDailySyncRequest(BaseModel):
     """港股日K同步请求。
@@ -587,32 +598,33 @@ def get_hk_index_daily(
     既然无法判定真值, 就**不断言** —— 编一个单位会让前端把量能用错 1000 倍。
     指数场景下量能只做定性参考 (MA/MACD 只用 close), 不影响指标正确性。
 
-    与 ``GET /api/hk/daily`` 一样**不含** enriched 指标列: 磁盘只存窄表,
-    MA/MACD 等由读时重算 (``ENRICHED_STORAGE_COLS`` 契约)。
+    与 ``GET /api/hk/daily`` 一样磁盘只存窄表, MA/MACD 等指标列由**读时重算**
+    (``ENRICHED_STORAGE_COLS`` 契约): 左边界前扩 150 天预热后走通用指标链路,
+    再裁回请求窗口 —— 否则窗口首行的 MA60/MACD 会因缺历史而整列 null。
     """
     wanted = _resolve_hk_index_symbols(symbol)  # 复用白名单校验 (单代码也走同一口径)
     repo = request.app.state.repo
 
-    sql = (
-        "SELECT symbol, date, open, high, low, close, volume "
-        "FROM kline_hk_index_daily WHERE symbol = ?"
-    )
-    params: list = [wanted[0]]
-    if start:
-        sql += " AND date >= ?"
-        params.append(start)
-    if end:
-        sql += " AND date <= ?"
-        params.append(end)
-    sql += " ORDER BY date DESC LIMIT ?"
-    params.append(limit)
-
     try:
-        rows = repo.execute_all(sql, params)
+        df = repo.get_hk_index_daily(wanted[0], start, end)
     except Exception as e:  # noqa: BLE001
-        # 视图未注册 = 还没同步过港股指数日K, 如实返回空而不是 500
+        # 目录不存在 = 还没同步过港股指数日K, 如实返回空而不是 500
         logger.debug("kline_hk_index_daily 查询失败 (可能尚未同步): %s", e)
-        rows = []
+        df = pl.DataFrame()
+
+    rows: list[dict] = []
+    if not df.is_empty():
+        # 升序帧取最近 limit 根再倒序 —— 与旧 SQL 的 ORDER BY date DESC LIMIT 同语义。
+        df = df.tail(limit).sort("date", descending=True)
+        cols = [c for c in _HK_INDEX_DAILY_COLUMNS if c in df.columns]
+        df = df.select(cols).with_columns(
+            pl.col(c).fill_nan(None)
+            for c in cols
+            if df.schema[c] in (pl.Float32, pl.Float64)
+        )
+        rows = df.to_dicts()
+        for r in rows:
+            r["date"] = r["date"].isoformat() if isinstance(r["date"], date) else str(r["date"])
 
     return {
         "symbol": wanted[0],
@@ -620,15 +632,7 @@ def get_hk_index_daily(
         "volume_unit": None,
         "currency": "HKD",
         "quote_delay_minutes": rules_for(Market.HK).quote_delay_minutes,
-        "rows": [
-            {
-                "symbol": r[0],
-                "date": r[1].isoformat() if isinstance(r[1], date) else str(r[1]),
-                "open": r[2], "high": r[3], "low": r[4], "close": r[5],
-                "volume": r[6],
-            }
-            for r in rows
-        ],
+        "rows": rows,
     }
 
 
