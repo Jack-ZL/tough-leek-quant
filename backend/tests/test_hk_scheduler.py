@@ -134,7 +134,12 @@ def fake_client(monkeypatch):
 @pytest.fixture
 def stub_services(monkeypatch):
     """把港股同步各步全部换成可编排的桩, 返回调用记录 + 行为控制开关。"""
-    from app.services import index_sync_hk, instrument_sync_hk, kline_sync_hk
+    from app.services import (
+        financial_sync_hk,
+        index_sync_hk,
+        instrument_sync_hk,
+        kline_sync_hk,
+    )
 
     calls: dict[str, Any] = {
         "order": [],
@@ -146,6 +151,7 @@ def stub_services(monkeypatch):
         "enriched_written": 10,
         "index_written": 7,
         "index_failed": [],
+        "fin_rows": 42,
         "raise": {},
         "kwargs": {},
     }
@@ -191,12 +197,21 @@ def stub_services(monkeypatch):
         _maybe_raise("index_daily")
         return calls["index_written"], list(calls["index_failed"])
 
+    def fake_fin_main(data_dir, **kw):
+        calls["order"].append("financials")
+        calls["kwargs"]["financials"] = kw
+        _maybe_raise("financials")
+        return calls["fin_rows"]
+
     monkeypatch.setattr(instrument_sync_hk, "sync_instruments_hk", fake_instruments)
     monkeypatch.setattr(kline_sync_hk, "hk_daily_universe", fake_universe)
     monkeypatch.setattr(kline_sync_hk, "sync_hk_daily", fake_daily)
     monkeypatch.setattr(kline_sync_hk, "sync_hk_adj_factor", fake_adj)
     monkeypatch.setattr(kline_sync_hk, "sync_hk_enriched", fake_enriched)
     monkeypatch.setattr(index_sync_hk, "sync_hk_index_daily", fake_index_daily)
+    # 🔴 财务段也必须挡掉: 否则 task 级测试会因「本地无财务 parquet」判定为无限旧
+    # 而真发东财请求。
+    monkeypatch.setattr(financial_sync_hk, "sync_hk_main_indicator", fake_fin_main)
     return calls
 
 
@@ -369,28 +384,32 @@ def test_hk_task_swallows_unexpected_exception(monkeypatch, no_active_job, stub_
     assert result["index_daily_written"] == stub_services["index_written"]
 
 
-def test_hk_task_returns_none_only_when_both_stages_raise(monkeypatch, no_active_job):
-    """个股与指数**都**炸时才返回 None —— 且仍然不抛。"""
+def test_hk_task_returns_none_only_when_all_stages_raise(monkeypatch, no_active_job):
+    """个股、指数、财务**都**炸时才返回 None —— 且仍然不抛。"""
     def boom(*a, **kw):
         raise RuntimeError("炸了")
 
     monkeypatch.setattr(hk_pipeline, "run_hk_sync", boom)
     monkeypatch.setattr(hk_pipeline, "run_hk_index_sync", boom)
+    monkeypatch.setattr(hk_pipeline, "run_hk_financial_sync", boom)
     assert hk_pipeline.hk_sync_task(_FakeRepo(Path("/tmp/x"))) is None
 
 
-def test_hk_task_merges_stock_and_index_results(monkeypatch, no_active_job, stub_services,
-                                                fake_client):
-    """返回 dict 同时含个股与指数计数(供日志/测试断言, 调度路径不消费)。"""
+def test_hk_task_merges_stock_index_and_fin_results(monkeypatch, no_active_job,
+                                                    stub_services, fake_client):
+    """返回 dict 同时含个股、指数、财务计数(供日志/测试断言, 调度路径不消费)。"""
     result = hk_pipeline.hk_sync_task(_FakeRepo(Path("/tmp/x")))
     assert result is not None
     assert result["daily_written"] == stub_services["daily_written"]
     assert result["enriched_written"] == stub_services["enriched_written"]
     assert result["index_daily_written"] == stub_services["index_written"]
     assert result["index_failed"] == []
-    # 个股先、指数后: 指数不依赖个股产物, 但顺序固定便于日志比对
+    assert result["fin_status"] == "ok"
+    assert result["fin_rows"] == stub_services["fin_rows"]
+    # 个股各阶段先、指数后、财务最后: 三段互不依赖, 但顺序固定便于日志比对
     order = stub_services["order"]
-    assert order.index("index_daily") == len(order) - 1
+    assert order.index("index_daily") > order.index("enriched")
+    assert order.index("financials") == len(order) - 1
 
 
 def test_hk_task_reads_include_cny_counter_from_prefs(monkeypatch, no_active_job,
@@ -469,6 +488,142 @@ def test_index_sync_does_not_touch_job_store_or_run_slot(tmp_path, stub_services
     hk_pipeline.run_hk_index_sync(_FakeRepo(tmp_path))
     assert no_active_job.created == 0
     assert slot_calls == []
+
+
+# ============================================================
+# 2c. run_hk_financial_sync: 7 天 mtime 闸门 + 独立失败语义
+# ============================================================
+
+
+def _fin_parquet(data_dir: Path, *, age_days: float) -> Path:
+    """造一份「上次同步于 age_days 天前」的财务主指标落盘凭据。"""
+    import os
+    import time
+
+    from app.services import financial_sync_hk
+
+    path = financial_sync_hk.hk_financials_path(data_dir, "main_indicator")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(b"stub")
+    ts = time.time() - age_days * 86400
+    os.utime(path, (ts, ts))
+    return path
+
+
+def test_fin_sync_runs_when_never_synced(tmp_path, stub_services, no_active_job):
+    """从未同步过(文件缺失) → 视为无限旧, 当天即补齐, 不必等下一个周期。"""
+    result = hk_pipeline.run_hk_financial_sync(_FakeRepo(tmp_path))
+    assert result == {"fin_status": "ok", "fin_rows": stub_services["fin_rows"]}
+    assert stub_services["order"] == ["financials"]
+
+
+def test_fin_sync_skips_when_fresh(tmp_path, stub_services, no_active_job):
+    """距上次落盘不满 7 天 → 零上游请求(财报按季披露, 每天全市场重拉是浪费)。"""
+    _fin_parquet(tmp_path, age_days=1)
+    result = hk_pipeline.run_hk_financial_sync(_FakeRepo(tmp_path))
+    assert result == {"fin_status": "fresh"}
+    assert stub_services["order"] == []
+
+
+def test_fin_sync_runs_when_stale(tmp_path, stub_services, no_active_job):
+    """满 7 天 → 重拉。用 epoch 秒比较, 不涉及时区换算。"""
+    _fin_parquet(tmp_path, age_days=8)
+    result = hk_pipeline.run_hk_financial_sync(_FakeRepo(tmp_path))
+    assert result["fin_status"] == "ok"
+    assert stub_services["order"] == ["financials"]
+
+
+def test_fin_sync_gate_uses_explicit_now(tmp_path, stub_services, no_active_job):
+    """now_ts 可注入: 同一份文件在 6 天时 fresh、8 天时 ok, 钉住闸门阈值本身。"""
+    path = _fin_parquet(tmp_path, age_days=0)
+    mtime = path.stat().st_mtime
+    repo = _FakeRepo(tmp_path)
+    assert hk_pipeline.run_hk_financial_sync(
+        repo, now_ts=mtime + 6 * 86400
+    ) == {"fin_status": "fresh"}
+    assert stub_services["order"] == []
+    assert hk_pipeline.run_hk_financial_sync(repo, now_ts=mtime + 8 * 86400)["fin_status"] == "ok"
+
+
+def test_fin_sync_yields_to_ashare(tmp_path, stub_services, monkeypatch):
+    """A 股活跃时财务段同样让路, 且不碰上游。"""
+    import app.services.pipeline_jobs as pj
+
+    monkeypatch.setattr(pj, "job_store", _FakeJobStore(active="ashare-job"))
+    result = hk_pipeline.run_hk_financial_sync(_FakeRepo(tmp_path))
+    assert result == {"fin_status": "yielded"}
+    assert stub_services["order"] == []
+
+
+def test_fin_sync_swallows_upstream_exception(tmp_path, stub_services, no_active_job):
+    """上游抛异常 → failed + 原因, 绝不上抛(异常全吞纪律)。"""
+    stub_services["raise"]["financials"] = RuntimeError("东财炸了")
+    result = hk_pipeline.run_hk_financial_sync(_FakeRepo(tmp_path))
+    assert result["fin_status"] == "failed"
+    assert "东财炸了" in result["fin_error"]
+
+
+def test_fin_sync_invalidates_data_cache_on_success(tmp_path, stub_services, no_active_job,
+                                                    monkeypatch):
+    """lot_size 回填改写了 instruments_hk → 必须标记数据页统计缓存过期。"""
+    import app.api.data as data_api
+
+    seen: list[Any] = []
+    monkeypatch.setattr(data_api, "invalidate_data_cache", lambda scope=None: seen.append(scope))
+    hk_pipeline.run_hk_financial_sync(_FakeRepo(tmp_path))
+    assert seen == [None]
+
+
+def test_fin_sync_survives_cache_invalidation_failure(tmp_path, stub_services, no_active_job,
+                                                      monkeypatch):
+    """缓存失效自身失败不得把一次成功的同步判成失败。"""
+    import app.api.data as data_api
+
+    def boom(scope=None):
+        raise RuntimeError("缓存炸了")
+
+    monkeypatch.setattr(data_api, "invalidate_data_cache", boom)
+    assert hk_pipeline.run_hk_financial_sync(_FakeRepo(tmp_path))["fin_status"] == "ok"
+
+
+def test_fin_sync_does_not_rebuild_ashare_caches(tmp_path, stub_services, no_active_job):
+    """🔴 不得调 refresh_cache()(会连带重建 A 股 enriched) / rebuild_views()
+    (financials_hk 不注册视图, instruments_hk 是 live glob)。"""
+    repo = _FakeRepo(tmp_path)
+    repo.refresh_cache = lambda *a, **kw: pytest.fail("财务段不得重建 A 股缓存")
+    hk_pipeline.run_hk_financial_sync(repo)
+    assert repo.rebuild_views_calls == 0
+
+
+def test_fin_sync_does_not_touch_job_store_or_run_slot(tmp_path, stub_services,
+                                                       no_active_job, monkeypatch):
+    import app.services.pipeline_jobs as pj
+
+    slot_calls: list[str] = []
+    monkeypatch.setattr(
+        pj, "try_acquire_run_slot", lambda owner="": slot_calls.append(owner) or True
+    )
+    hk_pipeline.run_hk_financial_sync(_FakeRepo(tmp_path))
+    assert no_active_job.created == 0
+    assert slot_calls == []
+
+
+def test_fin_sync_runs_even_when_stock_stage_aborts(tmp_path, stub_services, fake_client,
+                                                    no_active_job):
+    """🔴 个股硬中止(维表空)时财务仍补 —— 财务不依赖个股维表/日K。"""
+    stub_services["universe"] = []
+    result = hk_pipeline.hk_sync_task(_FakeRepo(tmp_path))
+    assert any("维表为空" in e for e in result["errors"])
+    assert result["fin_status"] == "ok"
+
+
+def test_fin_failure_does_not_affect_index_result(tmp_path, stub_services, fake_client,
+                                                  no_active_job):
+    """财务段失败只影响自己的键, 指数计数照常返回。"""
+    stub_services["raise"]["financials"] = RuntimeError("东财炸了")
+    result = hk_pipeline.hk_sync_task(_FakeRepo(tmp_path))
+    assert result["fin_status"] == "failed"
+    assert result["index_daily_written"] == stub_services["index_written"]
 
 
 # ============================================================

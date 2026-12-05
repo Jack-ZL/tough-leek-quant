@@ -10,11 +10,12 @@ import {
 	AlertTriangle,
 	Loader2,
 	ChartPie,
+	RefreshCw,
 	Info,
 	type LucideIcon
 } from 'lucide-react'
 import { type UseQueryResult } from '@tanstack/react-query'
-import { useFinancialTable } from '@/lib/useFinancials'
+import { useFinancialTable, useFinancialTableSync } from '@/lib/useFinancials'
 import {
 	requireFinancialSource,
 	type FinancialFmt,
@@ -49,6 +50,8 @@ const TAB_ICON: Record<FinancialTab, LucideIcon> = {
 	balance_sheet: Wallet,
 	cash_flow: Activity,
 	shares: ChartPie,
+	statement_income: FileText,
+	statement_balance: Wallet,
 }
 
 /**
@@ -111,14 +114,16 @@ export function StockFinancialDetail({ symbol, name, market }: Props) {
 		if (r.error) toast(r.error, 'error')
 	}
 
-	// 🔴 五个 hook **无条件全调**(hooks 数量必须恒定, 不能按 source.tabs 条件调用);
-	// 该市场没有的表由适配层返回 enabled:false 的停用查询。港股四张表共用一个
+	// 🔴 七个 hook **无条件全调**(hooks 数量必须恒定, 不能按 source.tabs 条件调用);
+	// 该市场没有的表由适配层返回 enabled:false 的停用查询。港股四张宽表共用一个
 	// query key + 各自 select ⇒ react-query 去重成一次请求。
 	const metrics = useFinancialTable(market, 'metrics', symbol)
 	const income = useFinancialTable(market, 'income', symbol)
 	const balance = useFinancialTable(market, 'balance_sheet', symbol)
 	const cashFlow = useFinancialTable(market, 'cash_flow', symbol)
 	const shares = useFinancialTable(market, 'shares', symbol)
+	const stmtIncome = useFinancialTable(market, 'statement_income', symbol)
+	const stmtBalance = useFinancialTable(market, 'statement_balance', symbol)
 
 	const queryMap: Record<FinancialTab, UseQueryResult<FinancialTableData, Error>> = {
 		metrics: metrics,
@@ -126,6 +131,8 @@ export function StockFinancialDetail({ symbol, name, market }: Props) {
 		balance_sheet: balance,
 		cash_flow: cashFlow,
 		shares: shares,
+		statement_income: stmtIncome,
+		statement_balance: stmtBalance,
 	}
 
 	// 切市场后 tab 可能不在新市场的 tabs 里(港股无「股本」)⇒ 回落到第一个 tab。
@@ -226,6 +233,16 @@ export function StockFinancialDetail({ symbol, name, market }: Props) {
 							</div>
 						))}
 					</div>
+				) : current.data?.statement ? (
+					/* 🔴 按**数据形状**分派, 不判市场: 长表 payload 存在就渲染动态科目行。 */
+					<StatementView
+						market={market}
+						symbol={symbol}
+						tab={activeTab}
+						statement={current.data.statement}
+						reportCurrency={current.data.meta?.reportCurrency ?? null}
+						emptyHint={source.tableEmptyHint(activeTab, symbol)}
+					/>
 				) : rows.length === 0 ? (
 					<div className="py-10 px-6 text-center text-xs text-muted leading-relaxed">
 						{source.tableEmptyHint(activeTab, symbol)}
@@ -335,6 +352,103 @@ export function StockFinancialDetail({ symbol, name, market }: Props) {
 					</div>
 				)}
 			</AnimatePresence>
+		</div>
+	)
+}
+
+/**
+ * 长表视图: 一行一个会计科目, 科目名与层级由上游(港式/IFRS 表述)给出。
+ *
+ * 为什么不复用宽表的字段表: 宽表字段是**我们**投影出来的固定口径, 长表科目是
+ * **上游**的原始披露项(「营业额」「经营溢利」「股东应占溢利」), 强行套 A 股标签
+ * 等于改写数据语义(CONTRIBUTING §4 禁止静默切换语义)。
+ *
+ * 报告期切换在前端过滤: 后端一次全回、不分页, 重发请求只是白跑一趟。
+ */
+function StatementView({market, symbol, tab, statement, reportCurrency, emptyHint}: {
+	market: Market
+	symbol: string
+	tab: FinancialTab
+	statement: NonNullable<FinancialTableData['statement']>
+	reportCurrency: string | null
+	emptyHint: string
+}) {
+	const {items, reportDates, accountStandard} = statement
+	const [picked, setPicked] = useState<string | null>(null)
+	// 选中的报告期可能随重新同步消失 ⇒ 回落到最新一期, 不留空表。
+	const reportDate = (picked && reportDates.includes(picked) ? picked : reportDates[0]) ?? null
+	const sync = useFinancialTableSync(market)
+
+	const syncButton = (
+		<button
+			onClick={() => sync.mutate({table: tab, symbol}, {
+				onSuccess: (r) => {
+					if (r.status === 'empty') {
+						toast('上游没有该标的的这张报表(已落空库作为「确认无数据」凭据)', 'error')
+						return
+					}
+					toast(`已同步 ${r.rows ?? 0} 行`, 'success')
+				},
+			})}
+			disabled={sync.isPending}
+			className="inline-flex items-center gap-1 rounded-btn border border-border bg-surface px-2 py-1 text-[11px] text-foreground transition-colors hover:border-accent/50 disabled:pointer-events-none disabled:opacity-40"
+		>
+			{sync.isPending ? <Loader2 className="h-3 w-3 animate-spin" /> : <RefreshCw className="h-3 w-3" />}
+			同步本表
+		</button>
+	)
+
+	if (!items.length) {
+		return (
+			<div className="space-y-3 py-10 px-6 text-center">
+				<div className="text-xs text-muted leading-relaxed">{emptyHint}</div>
+				{syncButton}
+			</div>
+		)
+	}
+
+	const rows = items.filter(it => it.report_date === reportDate)
+	return (
+		<div>
+			<div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-elevated/40 px-4 py-2">
+				<div className="flex items-center gap-2 text-[10px] text-muted">
+					<select
+						value={reportDate ?? ''}
+						onChange={e => setPicked(e.target.value)}
+						aria-label="报告期"
+						className="rounded-btn border border-border bg-surface px-1.5 py-1 font-mono text-[11px] text-foreground"
+					>
+						{reportDates.map(d => <option key={d} value={d}>{d}</option>)}
+					</select>
+					<span>编报币种 <span className="text-foreground">{reportCurrency ?? '—'}</span></span>
+					<span>准则 <span className="text-foreground">{accountStandard ?? '—'}</span></span>
+				</div>
+				{syncButton}
+			</div>
+			<div className="overflow-x-auto">
+				<table className="w-full text-xs">
+					<thead>
+						<tr className="border-b border-border text-[10px] text-muted">
+							<th className="px-4 py-1.5 text-left font-medium">科目</th>
+							<th className="px-4 py-1.5 text-right font-medium">金额</th>
+							<th className="px-4 py-1.5 text-right font-medium">同比</th>
+						</tr>
+					</thead>
+					<tbody>
+						{rows.map((it, i) => (
+							<tr key={`${it.item_code ?? it.item_name}-${i}`} className="border-b border-border/40">
+								<td className="px-4 py-1.5 text-foreground">{it.item_name ?? '—'}</td>
+								<td className="px-4 py-1.5 text-right font-mono tabular-nums text-foreground">
+									{formatValue(it.amount, 'amount')}
+								</td>
+								<td className="px-4 py-1.5 text-right font-mono tabular-nums text-foreground">
+									{formatValue(it.yoy_ratio, 'pct')}
+								</td>
+							</tr>
+						))}
+					</tbody>
+				</table>
+			</div>
 		</div>
 	)
 }

@@ -58,6 +58,13 @@ _ENRICHED_WARMUP_PUBLISH_WAIT_SECONDS = 5.0
 # 自选列表那一行与详情抽屉最后一根蜡烛的 MA/MACD 就会给出两个都「看起来对」的值。
 _HK_ENRICHED_WARMUP_DAYS = 150
 
+# 港股 enriched **批量区间**读取 (:meth:`Repository.get_hk_enriched_range`) 的窗口上限
+# (日历天), 对齐 A 股 enriched 历史缓存的 300 天窗。超限直接返回 None (fail-closed):
+# 该读取器不做指标重算, 没有「必须凑够预热窗」的理由, 放任无界区间会让一次调用扫全表。
+# 🔴 消费方 (如自选「加入后涨跌幅」) 必须共用这一个常量: 窗口分叉会让标的在一侧被
+# 丢弃、另一侧被拒读, 表现为「看起来对」的 null。
+_HK_ENRICHED_RANGE_MAX_DAYS = 300
+
 
 def _parquet_view_sql(name: str, glob: str) -> str:
     # DuckDB cannot bind parameters in CREATE VIEW.
@@ -458,6 +465,11 @@ class KlineRepository:
         #    A 股消费方读到港股行 —— 正是 CONTRIBUTING §3 的「看起来对但错」。
         self._hk_enriched_cache: pl.DataFrame | None = None
         self._hk_enriched_cache_date: date | None = None
+        # 港股 enriched 批量区间的**单条目**结果缓存 (见 get_hk_enriched_range)。
+        # 自选端点在行情 tick 上每拍调一次, 不缓存就是每拍一次磁盘 scan。
+        # key 为 None 表示从未读过; 值可以是 None (超窗/无数据也缓存, 避免每拍重试)。
+        self._hk_enriched_range_key: tuple[date, date, tuple[str, ...], tuple[str, ...]] | None = None
+        self._hk_enriched_range_cache: pl.DataFrame | None = None
 
         # ---- enriched 后台预热 ----
         # 启动时 compute_indicators (107万行, 低配机 50s+) 移出 lifespan 关键路径,
@@ -682,8 +694,8 @@ class KlineRepository:
         self._name_map_cache = None
         self._index_enriched_cache = None
         self._index_enriched_cache_date = None
-        self._hk_enriched_cache = None
-        self._hk_enriched_cache_date = None
+        # 走同一个失效入口: 港股侧有快照与区间两份缓存, 分散赋值必漏其一
+        self.invalidate_hk_enriched()
 
     def _refresh_enriched(self) -> bool:
         """刷新 enriched 内存缓存。返回 True 表示因数据换代被丢弃、可重试。
@@ -2613,14 +2625,82 @@ class KlineRepository:
             frame = frame.filter(pl.col("symbol").is_in(list(symbols)))
         return frame, self._hk_enriched_cache_date
 
+    def get_hk_enriched_range(
+        self,
+        start: date,
+        end: date,
+        symbols: list[str] | None = None,
+        columns: list[str] | None = None,
+    ) -> pl.DataFrame | None:
+        """港股 enriched **批量区间**读取 → 只含**已落盘的存储列**, 按 symbol/date 升序。
+
+        这是 A 股 :meth:`get_enriched_range` 的港股对位物, 供「一次拿多只标的一段
+        历史」的消费方 (如自选「加入后涨跌幅」的基准价) 使用, 避免逐标的 N 次 scan。
+
+        🔴 与 :meth:`get_hk_daily` 的本质区别: **绝不重算指标**。磁盘只有
+        ``ENRICHED_STORAGE_SCHEMA`` 那 14 列窄表, 所以本方法只能用于价格/量额等
+        存储列 (``close`` 是前复权收盘价, 已落盘), **不能**用于 MA/MACD 等指标列 ——
+        那些列不在磁盘上, 会被直接剔除 (请求的全是指标列时整体返回 None), 不会悄悄
+        补一列 null 冒充「算过了」。
+        需要指标请走 :meth:`get_hk_daily` (单标的, 带预热窗重算)。
+
+        窗口超过 ``_HK_ENRICHED_RANGE_MAX_DAYS`` 天、目录不存在/为空、扫描异常、
+        请求列全非存储列 → 一律 None (fail-closed, 与 :meth:`get_enriched_range`
+        的「全有或全无」语义对齐), 由调用方如实降级。
+
+        结果按 ``(start, end, symbols, columns)`` 做**单条目**缓存 (None 也缓存):
+        本方法在行情 tick 热路径上被反复调用, 每拍重扫会成为磁盘 IO 热点。
+        失效挂在 :meth:`invalidate_hk_enriched` (落盘/刷新缓存时统一调)。
+
+        ⚠️ 刻意**不**调 :meth:`_assert_daily_usable`: 理由同
+        :meth:`get_hk_enriched_latest` —— 那份完整性凭据只有 asset_type 维、没有
+        market 维, 拿它闸港股会去读 A 股的凭据。
+        """
+        if (end - start).days > _HK_ENRICHED_RANGE_MAX_DAYS:
+            return None
+        keep = (
+            [c for c in dict.fromkeys(columns) if c in ENRICHED_STORAGE_SCHEMA]
+            if columns else None
+        )
+        if keep is not None and not keep:
+            return None
+        key = (start, end, tuple(symbols or ()), tuple(columns or ()))
+        if key == self._hk_enriched_range_key:
+            return self._hk_enriched_range_cache
+
+        df: pl.DataFrame | None = None
+        try:
+            lf = (
+                scan_enriched_parquet(
+                    self._hk_enriched_glob,
+                    cast_options=pl.ScanCastOptions(integer_cast="allow-float"),
+                )
+                .filter((pl.col("date") >= start) & (pl.col("date") <= end))
+            )
+            if symbols is not None:
+                lf = lf.filter(pl.col("symbol").is_in(list(symbols)))
+            if keep:
+                lf = lf.select(keep)
+            collected = guarded_collect(lf.sort(["symbol", "date"]), priority="background")
+            df = None if collected.is_empty() else collected
+        except Exception as e:  # noqa: BLE001
+            # glob 无匹配文件 = 从未同步过港股 enriched, 是正常状态而非故障
+            # (与 :meth:`_scan_hk_enriched_symbol` 同口径)。
+            logger.debug("港股 enriched 区间扫描失败 (可能尚未同步): %s", e)
+        self._hk_enriched_range_key = key
+        self._hk_enriched_range_cache = df
+        return df
+
     def invalidate_hk_enriched(self) -> None:
-        """失效港股 enriched 最新日快照; 下次读取按新落盘数据懒加载。
+        """失效港股 enriched 最新日快照与批量区间缓存; 下次读取按新落盘数据懒加载。
 
         与 ETF/指数同款「只失效不重建」: 没有港股自选的用户不该在同步管道后
         白付一次全量 scan+compute。
         """
         self._hk_enriched_cache = None
         self._hk_enriched_cache_date = None
+        self._hk_enriched_range_key = None
+        self._hk_enriched_range_cache = None
 
     def _filter_cached(
         self, cached: pl.DataFrame, symbol: str, columns: list[str] | None

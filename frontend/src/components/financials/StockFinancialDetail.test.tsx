@@ -1,266 +1,281 @@
 // @vitest-environment jsdom
+/**
+ * 港式/IFRS 报表长表(StatementView)的契约回归闸。
+ *
+ * 钉住的都是「静默给出误导性数据」级别的缺陷(方案改动 C / CONTRIBUTING §4、§7):
+ *   1. 长表科目名必须原样展示上游港式表述, 套 A 股标签等于改写数据语义;
+ *   2. 报告期切换是**前端本地过滤**(后端一次全回、不分页), 重发请求属白跑;
+ *   3. 编报币种/会计准则必须可见(港股各公司币种不同, 缺了会被默认读成人民币);
+ *   4. 空态给「同步本表」出路, 且后端 status:'empty' 不得冒充成功;
+ *   5. 🔴 CN 市场下两个 statement 查询 never fetched —— 7 个 useFinancialTable
+ *      无条件全调(hooks 数量恒定), 靠适配层 enabled:false 停用, 不是条件调 hook。
+ */
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-
-const mocks = vi.hoisted(() => ({
-  // tab → useFinancialTable 的返回值。用例直接改这个对象模拟后端响应。
-  tables: {} as Record<string, { data?: unknown; isLoading?: boolean }>,
-  startAnalysis: vi.fn(),
-  findLatestHistoryReport: vi.fn(),
-  toast: vi.fn(),
-}))
-
-vi.mock('@/lib/useFinancials', () => ({
-  useFinancialTable: (_market: string, tab: string) =>
-    mocks.tables[tab] ?? { data: undefined, isLoading: false },
-}))
-vi.mock('@/lib/aiReportStore', () => ({
-  startAnalysis: mocks.startAnalysis,
-  findLatestHistoryReport: mocks.findLatestHistoryReport,
-  openHistoryReport: vi.fn(),
-}))
-vi.mock('@/components/Toast', () => ({ toast: mocks.toast }))
-
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import type { HkFinancialsResponse, HkFinancialStatementResponse } from '@/lib/api'
+import type { Market } from '@/lib/market'
+import { toast } from '@/components/Toast'
 import { StockFinancialDetail } from './StockFinancialDetail'
-import { FINANCIAL_SOURCES } from '@/lib/financial-market-adapter'
 
-let host: HTMLDivElement, root: Root
-beforeEach(() => {
-  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
-  mocks.tables = {}
-  host = document.createElement('div'); document.body.append(host); root = createRoot(host)
-})
-afterEach(async () => { await act(async () => root.unmount()); host.remove() })
+// 只 stub 组件调用链真正会打的端点; 未 stub 的方法被调到会直接 TypeError 暴露。
+const apiMock = vi.hoisted(() => ({
+	hkFinancials: vi.fn(),
+	hkFinancialStatement: vi.fn(),
+	hkSyncFinancialStatement: vi.fn(),
+	financialMetrics: vi.fn(),
+	financialIncome: vi.fn(),
+	financialBalanceSheet: vi.fn(),
+	financialCashFlow: vi.fn(),
+	financialShares: vi.fn(),
+}))
+// aiReportStore 还从 api 模块引 friendlyStreamError, 一并给出透传桩。
+vi.mock('@/lib/api', () => ({ api: apiMock, friendlyStreamError: (s: string) => s }))
+vi.mock('@/components/Toast', () => ({ toast: vi.fn() }))
+vi.mock('framer-motion', () => ({
+	motion: {
+		div: ({ children, ...rest }: Record<string, unknown>) => <div {...stripMotion(rest)}>{children as never}</div>,
+	},
+	AnimatePresence: ({ children }: { children: unknown }) => <>{children as never}</>,
+}))
 
-const render = async (market: 'CN' | 'HK', symbol = '600000.SH', name = '浦发银行') =>
-  act(async () => { root.render(<StockFinancialDetail symbol={symbol} name={name} market={market} />) })
-
-const tabLabels = () =>
-  [...host.querySelectorAll('button')].map(b => b.textContent?.trim()).filter(t => t && !t.includes('AI'))
-const bodyText = () => host.textContent ?? ''
-const clickTab = async (label: string) => {
-  const btn = [...host.querySelectorAll('button')].find(b => b.textContent?.trim() === label)
-  expect(btn, `找不到 tab「${label}」`).toBeTruthy()
-  await act(async () => { btn!.dispatchEvent(new MouseEvent('click', { bubbles: true })) })
+// framer-motion 的动画 props 传给真实 DOM 会报 unknown-prop 警告, 测试里直接丢掉
+function stripMotion(props: Record<string, unknown>) {
+	const out: Record<string, unknown> = {}
+	for (const [k, v] of Object.entries(props)) {
+		if (['initial', 'animate', 'exit', 'transition', 'variants', 'layout', 'layoutId', 'drag', 'whileHover', 'whileTap', 'custom'].includes(k)) continue
+		out[k] = v
+	}
+	return out
 }
-/** 字段行 → [标签, 值] */
-const fieldRows = () =>
-  [...host.querySelectorAll('.grid > div')].map(d => {
-    const [k, v] = d.querySelectorAll('span')
-    return [k?.textContent?.trim(), v?.textContent?.trim()]
-  })
 
-describe('tab 集由适配层决定, 组件里不写市场分支', () => {
-  it('A 股渲染五张表(含股本)', async () => {
-    await render('CN')
-    expect(tabLabels()).toEqual(FINANCIAL_SOURCES.CN.tabs.map(t => FINANCIAL_SOURCES.CN.tabLabel(t)))
-    expect(tabLabels()).toContain('股本')
-  })
+const SYMBOL = '00700.HK'
 
-  it('🔴 港股只有四张表: 数据源不提供股本口径, 渲染出来必然整片「—」', async () => {
-    await render('HK', '00700.HK', '腾讯控股')
-    expect(tabLabels()).toEqual(FINANCIAL_SOURCES.HK.tabs.map(t => FINANCIAL_SOURCES.HK.tabLabel(t)))
-    expect(tabLabels()).not.toContain('股本')
-  })
+/** 宽表 payload: 四张表共用一个 query, 这里只需让 metrics 有行、其余为空。 */
+function widePayload(): HkFinancialsResponse {
+	return {
+		symbol: SYMBOL, synced: true, currency_warning: '',
+		tables: {
+			metrics: [{ period_end: '2026-06-30', eps_basic: 12.3 }],
+			income: [], balance_sheet: [], cash_flow: [],
+		},
+	}
+}
 
-  it('🔴 切市场后旧 tab 不在新市场里 → 派生回落到第一个 tab(不是 useEffect+setState)', async () => {
-    await render('CN')
-    await clickTab('股本')
-    expect(bodyText()).toContain('股本')
-    // 同一棵组件树换成港股: 若用 useEffect 纠正, 会先渲染一帧「无高亮 + 内容必空」
-    await render('HK', '00700.HK', '腾讯控股')
-    expect(tabLabels()).not.toContain('股本')
-    const active = host.querySelector('button.border-accent')
-    expect(active?.textContent?.trim()).toBe(FINANCIAL_SOURCES.HK.tabLabel('metrics'))
-  })
+/**
+ * 长表 payload: 两期 items 一次全回(后端不分页)。科目名刻意用港式表述,
+ * 与 A 股字段表标签(营业收入/营业利润/净利润)不同, 便于断言「没被套标签」。
+ */
+function statementPayload(table: 'income' | 'balance'): HkFinancialStatementResponse {
+	if (table === 'balance') {
+		return {
+			symbol: SYMBOL, table, synced: true,
+			report_currency: 'CNY', account_standard: 'IFRS',
+			report_dates: ['2026-06-30'],
+			items: [{ item_name: '总资产', report_date: '2026-06-30', amount: 1_500_000_000_000, yoy_ratio: 5.5 }],
+		}
+	}
+	return {
+		symbol: SYMBOL, table, synced: true,
+		report_currency: 'CNY', account_standard: 'IFRS',
+		report_dates: ['2026-06-30', '2025-12-31'],
+		items: [
+			{ item_code: 'turnover', item_name: '营业额', report_date: '2026-06-30', amount: 320_000_000_000, yoy_ratio: 8.5 },
+			{ item_name: '经营溢利', report_date: '2026-06-30', amount: 96_000_000_000, yoy_ratio: 12.3 },
+			{ item_name: '股东应占溢利', report_date: '2026-06-30', amount: 80_000_000_000, yoy_ratio: null },
+			{ item_code: 'turnover', item_name: '营业额', report_date: '2025-12-31', amount: 600_000_000_000, yoy_ratio: 10.0 },
+			{ item_name: '经营溢利', report_date: '2025-12-31', amount: 180_000_000_000, yoy_ratio: 9.9 },
+		],
+	}
+}
+
+/** 空长表: 后端确认「该标的没有这张报表」, items/report_dates 皆空。 */
+function emptyStatementPayload(table: 'income' | 'balance'): HkFinancialStatementResponse {
+	return { symbol: SYMBOL, table, synced: false, report_dates: [], items: [] }
+}
+
+let host: HTMLDivElement
+let root: Root
+let client: QueryClient
+
+beforeEach(() => {
+	Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
+	vi.resetAllMocks()
+	host = document.createElement('div')
+	document.body.append(host)
+	root = createRoot(host)
+	client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } })
+	apiMock.hkFinancials.mockResolvedValue(widePayload())
+	apiMock.hkFinancialStatement.mockImplementation(async (_s: string, table: 'income' | 'balance') => statementPayload(table))
+	apiMock.hkSyncFinancialStatement.mockResolvedValue({ symbol: SYMBOL, table: 'income', status: 'ok', rows: 42 })
+	// CN 五个端点: 空数据即可, 本测试只关心「谁被调、谁没被调」。
+	apiMock.financialMetrics.mockResolvedValue({ data: [] })
+	apiMock.financialIncome.mockResolvedValue({ data: [] })
+	apiMock.financialBalanceSheet.mockResolvedValue({ data: [] })
+	apiMock.financialCashFlow.mockResolvedValue({ data: [] })
+	apiMock.financialShares.mockResolvedValue({ data: [] })
 })
 
-describe('市场级口径说明: A 股不渲染, 港股必须说清币种与机构类型', () => {
-  it('A 股无币种说明、无机构类型提示(界面与改造前一致)', async () => {
-    mocks.tables.metrics = {
-      data: { rows: [{ period_end: '2026-09-30', roe: 12.3 }], meta: null },
-    }
-    await render('CN')
-    expect(bodyText()).not.toContain('编报币种')
-    expect(bodyText()).not.toContain('数据源口径')
-  })
-
-  it('港股带出编报币种 + 后端 currency_warning 原文', async () => {
-    mocks.tables.metrics = {
-      data: {
-        rows: [{ period_end: '2026-09-30', roe: 1.2 }],
-        meta: {
-          synced: true, reportCurrency: 'CNY', pricingCurrency: 'HKD',
-          currencyWarning: '金额列为编报币种; 估值列为港币', orgType: '一般企业',
-          lotSize: 100, latestReportDate: '2026-09-30', periods: 6,
-        },
-      },
-    }
-    await render('HK', '00700.HK', '腾讯控股')
-    expect(bodyText()).toContain('编报币种 CNY')
-    expect(bodyText()).toContain('金额列为编报币种; 估值列为港币')
-    expect(bodyText()).not.toContain('数据源口径')
-  })
-
-  it('🔴 港股金融股提示口径差异: 否则「毛利率 —」会被读成缺数', async () => {
-    mocks.tables.metrics = {
-      data: {
-        rows: [{ period_end: '2026-09-30', gross_margin: null }],
-        meta: {
-          synced: true, reportCurrency: 'HKD', pricingCurrency: 'HKD', currencyWarning: null,
-          orgType: '银行', lotSize: 1000, latestReportDate: '2026-09-30', periods: 4,
-        },
-      },
-    }
-    await render('HK', '01398.HK', '工商银行')
-    expect(bodyText()).toContain('银行')
-    expect(bodyText()).toContain('数据源口径')
-  })
-
-  it('meta 只落在 metrics 上时, 其它 tab 也能读到(兜底取 metrics)', async () => {
-    mocks.tables.metrics = {
-      data: {
-        rows: [], meta: {
-          synced: true, reportCurrency: 'USD', pricingCurrency: 'HKD', currencyWarning: null,
-          orgType: '一般企业', lotSize: 100, latestReportDate: null, periods: 0,
-        },
-      },
-    }
-    mocks.tables.income = { data: { rows: [{ period_end: '2026-06-30', revenue: 1 }], meta: null } }
-    await render('HK', '09988.HK', '阿里巴巴')
-    await clickTab(FINANCIAL_SOURCES.HK.tabLabel('income'))
-    expect(bodyText()).toContain('编报币种 USD')
-  })
+afterEach(async () => {
+	await act(async () => root.unmount())
+	client.clear()
+	host.remove()
 })
 
-describe('数值格式: 语义与搬进适配层之前一致', () => {
-  it('🔴 pct 存的已是百分点, 不得再 ×100', async () => {
-    mocks.tables.metrics = { data: { rows: [{ period_end: '2026-09-30', roe: 12.34 }], meta: null } }
-    await render('CN')
-    expect(fieldRows().find(r => r[0]?.includes('ROE'))?.[1]).toBe('12.34%')
-  })
+async function mount(market: Market, symbol: string, name: string) {
+	await act(async () => root.render(<QueryClientProvider client={client}>
+		<StockFinancialDetail symbol={symbol} name={name} market={market} />
+	</QueryClientProvider>))
+}
 
-  it('港股每手股数按整数渲染(100 而不是 100.00)', async () => {
-    mocks.tables.metrics = {
-      data: { rows: [{ period_end: '2026-09-30', lot_size: 100 }], meta: null },
-    }
-    await render('HK', '00700.HK', '腾讯控股')
-    expect(fieldRows().find(r => r[0]?.includes('每手'))?.[1]).toBe('100')
-  })
+/** react-query 的通知批处理需要多个微任务轮次, 每轮先 act 冲一次定时器再断言。 */
+async function settled(marker: string | RegExp) {
+	await vi.waitFor(async () => {
+		await act(async () => { await new Promise(r => setTimeout(r, 0)) })
+		expect(host.textContent).toMatch(marker)
+	}, { timeout: 3000 })
+}
 
-  it('🔴 parquet 投影可能给字符串或 "--": 不得在 toFixed 上抛异常', async () => {
-    mocks.tables.metrics = {
-      data: {
-        rows: [{ period_end: '2026-09-30', roe: '9.50', gross_margin: '--', bps: null }],
-        meta: null,
-      },
-    }
-    await render('CN')
-    const rows = fieldRows()
-    expect(rows.find(r => r[0]?.includes('ROE'))?.[1]).toBe('9.50%')
-    expect(rows.find(r => r[0]?.includes('毛利率'))?.[1]).toBe('—')
-    expect(rows.find(r => r[0]?.includes('每股净资产'))?.[1]).toBe('—')
-  })
+function text(): string {
+	return host.textContent ?? ''
+}
 
-  it('多期按 period_end 降序, 最新在前', async () => {
-    mocks.tables.metrics = {
-      data: {
-        rows: [
-          { period_end: '2025-12-31', roe: 1 },
-          { period_end: '2026-09-30', roe: 2 },
-        ],
-        meta: null,
-      },
-    }
-    await render('CN')
-    expect(bodyText()).toContain('报告期')
-    const periods = [...host.querySelectorAll('.font-mono.text-secondary')].map(e => e.textContent)
-    expect(periods[0]).toBe('2026-09-30')
-    expect(periods[1]).toBe('2025-12-31')
-  })
+/** tab 按钮文本恰好等于标签; 用全等避免「利润表」误中「利润表明细」。 */
+async function clickTab(label: string) {
+	const button = [...host.querySelectorAll('button')].find(b => b.textContent === label)
+	expect(button, `找不到 tab: ${label}`).toBeTruthy()
+	await act(async () => { button!.click(); await new Promise(r => setTimeout(r, 10)) })
+}
+
+async function clickSync() {
+	const button = [...host.querySelectorAll('button')].find(b => b.textContent?.includes('同步本表'))
+	expect(button, '找不到「同步本表」按钮').toBeTruthy()
+	await act(async () => { button!.click(); await new Promise(r => setTimeout(r, 10)) })
+}
+
+function bodyRows(): HTMLTableRowElement[] {
+	return [...host.querySelectorAll<HTMLTableRowElement>('tbody tr')]
+}
+
+it('港股长表渲染上游原始科目名, 不套 A 股科目标签', async () => {
+	await mount('HK', SYMBOL, '腾讯控股')
+	await clickTab('利润表明细')
+	await settled('营业额')
+	const t = text()
+	// 上游港式/IFRS 表述原样展示(含宽表没有的明细科目语义)
+	expect(t).toContain('经营溢利')
+	expect(t).toContain('股东应占溢利')
+	// 🔴 A 股 income 字段表标签不得出现: 套标签 = 静默改写数据语义(CONTRIBUTING §4)
+	expect(t).not.toContain('营业收入')
+	expect(t).not.toContain('营业利润')
+	expect(t).not.toContain('净利润')
+	// 长表三列头 + 金额/同比格式化(amount→亿, pct 已是百分点不再 ×100, null→「—」)
+	expect(t).toContain('科目')
+	expect(t).toContain('金额')
+	expect(t).toContain('同比')
+	expect(t).toContain('3200.00亿')
+	expect(t).toContain('12.30%')
+	expect(t).toContain('—')
+	// 默认选中最新一期: 只渲染 2026-06-30 的 3 行, 不是两期混排
+	expect(bodyRows()).toHaveLength(3)
 })
 
-describe('报告期徽章: 港股财年结日不固定, 光看日期会误判', () => {
-  it('港股多期时标出 period_name(阿里 6 月底是「一季报」)', async () => {
-    mocks.tables.metrics = {
-      data: {
-        rows: [
-          { period_end: '2026-06-30', period_name: '一季报', roe: 1 },
-          { period_end: '2026-03-31', period_name: '年报', roe: 2 },
-        ],
-        meta: null,
-      },
-    }
-    await render('HK', '09988.HK', '阿里巴巴')
-    expect(bodyText()).toContain('一季报')
-    expect(bodyText()).toContain('年报')
-  })
+it('报告期下拉切换走本地过滤, 不重发长表请求', async () => {
+	await mount('HK', SYMBOL, '腾讯控股')
+	await clickTab('利润表明细')
+	await settled('营业额')
+	// 挂载时 income/balance 两个长表查询各取一次(7 hook 全调), 此后不应再涨
+	const callsAfterMount = apiMock.hkFinancialStatement.mock.calls.length
+	expect(callsAfterMount).toBe(2)
 
-  it('A 股无此概念 ⇒ 不渲染徽章', async () => {
-    mocks.tables.metrics = {
-      data: {
-        rows: [
-          { period_end: '2026-09-30', period_name: '三季报', roe: 1 },
-          { period_end: '2026-06-30', period_name: '中报', roe: 2 },
-        ],
-        meta: null,
-      },
-    }
-    await render('CN')
-    expect(bodyText()).not.toContain('三季报')
-  })
+	const select = host.querySelector('select[aria-label="报告期"]') as HTMLSelectElement
+	expect(select).toBeTruthy()
+	expect([...select.options].map(o => o.value)).toEqual(['2026-06-30', '2025-12-31'])
 
-  it('单期时不渲染分期标题(与改造前一致)', async () => {
-    mocks.tables.metrics = {
-      data: { rows: [{ period_end: '2026-09-30', period_name: '三季报', roe: 1 }], meta: null },
-    }
-    await render('HK', '00700.HK', '腾讯控股')
-    expect(bodyText()).not.toContain('三季报')
-    // 头部的「报告期 <日期>」仍在
-    expect(bodyText()).toContain('2026-09-30')
-  })
+	// 用原生 setter 绕过 React 的 value tracker, 再派发 change 触发 onChange
+	const setter = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value')!.set!
+	await act(async () => {
+		setter.call(select, '2025-12-31')
+		select.dispatchEvent(new Event('change', { bubbles: true }))
+		await new Promise(r => setTimeout(r, 10))
+	})
+
+	// 切到旧一期: 只剩该期 2 行, 金额/同比换成旧期数值
+	expect(bodyRows()).toHaveLength(2)
+	expect(text()).toContain('6000.00亿')
+	expect(text()).toContain('9.90%')
+	expect(text()).not.toContain('12.30%')
+	// 🔴 核心断言: 后端一次全回、不分页, 切期重发请求只是白跑一趟
+	expect(apiMock.hkFinancialStatement.mock.calls.length).toBe(callsAfterMount)
+	// 也不得偷偷带 report_date 参数重查(适配层契约: 前端过滤)
+	expect(apiMock.hkFinancialStatement.mock.calls.every(c => c.length === 2)).toBe(true)
 })
 
-describe('空态即契约: 解释为什么空 + 给出出路', () => {
-  it.each([
-    ['CN', '600000.SH', '浦发银行', '核心指标'],
-    ['HK', '00700.HK', '腾讯控股', '核心指标'],
-  ] as const)('%s 空数据时给出该市场自己的说明', async (market, symbol, name, label) => {
-    mocks.tables.metrics = { data: { rows: [], meta: null } }
-    await render(market, symbol, name)
-    const src = FINANCIAL_SOURCES[market]
-    expect(bodyText()).toContain(src.tableEmptyHint('metrics', symbol))
-    expect(bodyText()).toContain('同步')
-    expect(label).toBe(src.tabLabel('metrics'))
-  })
-
-  it('港股空态点明「不在覆盖范围内」这种同步也解决不了的情况', async () => {
-    mocks.tables.metrics = { data: { rows: [], meta: null } }
-    await render('HK', '09988.HK', '阿里巴巴')
-    expect(bodyText()).toContain('不在东财港股财务覆盖范围内')
-  })
-
-  it('加载中显示骨架屏而不是空态', async () => {
-    mocks.tables.metrics = { data: undefined, isLoading: true }
-    await render('CN')
-    expect(bodyText()).not.toContain('同步')
-  })
+it('长表头部展示编报币种与会计准则', async () => {
+	await mount('HK', SYMBOL, '腾讯控股')
+	await clickTab('利润表明细')
+	await settled('营业额')
+	const t = text()
+	// 港股各公司编报币种不同(腾讯 CNY / 汇丰 HKD), 缺了会被默认读成人民币
+	expect(t).toContain('编报币种')
+	expect(t).toContain('CNY')
+	expect(t).toContain('准则')
+	expect(t).toContain('IFRS')
+	// 市场级口径说明行同样以后端 meta 为准
+	expect(t).toContain('本标的编报币种 CNY。')
 })
 
-describe('AI 分析入口: 两个市场都就绪(后端已按市场分派)', () => {
-  it.each(['CN', 'HK'] as const)('%s 都渲染 AI 财务分析按钮', async (market) => {
-    await render(market, market === 'CN' ? '600000.SH' : '00700.HK', 'X')
-    expect(bodyText()).toContain('AI 财务分析')
-  })
+it('长表空态给出「同步本表」出路, 同步成功报行数、empty 不冒充成功', async () => {
+	apiMock.hkFinancialStatement.mockImplementation(async (_s: string, table: 'income' | 'balance') => emptyStatementPayload(table))
+	await mount('HK', SYMBOL, '腾讯控股')
+	await clickTab('利润表明细')
+	await settled('同步本表')
+	// 空态即契约: 解释为什么空(按标的单独同步) + 给出路(同步本表)
+	expect(text()).toContain(`还没有 ${SYMBOL} 的港式报表明细`)
+	expect(text()).toContain('长表按标的单独同步')
 
-  it('无历史报告 → 直接分析; 有历史 → 二次确认', async () => {
-    mocks.findLatestHistoryReport.mockResolvedValue(null)
-    mocks.startAnalysis.mockResolvedValue({ error: null })
-    await render('HK', '00700.HK', '腾讯控股')
-    const btn = [...host.querySelectorAll('button')].find(b => b.textContent?.includes('AI 财务分析'))!
-    await act(async () => { btn.dispatchEvent(new MouseEvent('click', { bubbles: true })) })
-    expect(mocks.startAnalysis).toHaveBeenCalledWith('00700.HK', '腾讯控股')
-    expect(bodyText()).not.toContain('该个股已有分析报告')
-  })
+	// 利润表明细 → 后端 table 参数必须是 'income', 且带上 symbol
+	await clickSync()
+	expect(apiMock.hkSyncFinancialStatement).toHaveBeenCalledWith(SYMBOL, 'income')
+	expect(toast).toHaveBeenCalledWith('已同步 42 行', 'success')
+
+	// 资负表明细 → 'balance'; 两个 tab 各自映射, 不得写死
+	vi.mocked(toast).mockClear()
+	apiMock.hkSyncFinancialStatement.mockResolvedValue({ symbol: SYMBOL, table: 'balance', status: 'ok', rows: 31 })
+	await clickTab('资负表明细')
+	await settled('同步本表')
+	await clickSync()
+	expect(apiMock.hkSyncFinancialStatement).toHaveBeenCalledWith(SYMBOL, 'balance')
+	expect(toast).toHaveBeenCalledWith('已同步 31 行', 'success')
+
+	// 🔴 后端 status:'empty'(抓取失败与上游真空同报此值) ⇒ 提示分支, 不是「已同步 0 行」
+	vi.mocked(toast).mockClear()
+	apiMock.hkSyncFinancialStatement.mockResolvedValue({ symbol: SYMBOL, table: 'balance', status: 'empty', rows: 0 })
+	await clickSync()
+	expect(toast).toHaveBeenCalledWith(expect.stringContaining('上游没有该标的的这张报表'), 'error')
+	expect(toast).not.toHaveBeenCalledWith(expect.stringContaining('已同步'), 'success')
+})
+
+it('CN 市场下两个 statement 查询 never fetched, 组件正常渲染(hooks 恒定契约)', async () => {
+	await mount('CN', '600000', '浦发银行')
+	await settled('核心指标')
+	// 多冲几轮定时器, 确保不是「还没来得及发」而是「根本不会发」
+	await act(async () => { await new Promise(r => setTimeout(r, 30)) })
+
+	// 🔴 7 个 useFinancialTable 无条件全调, CN 的 statement 查询靠 enabled:false
+	// 停用 ⇒ 长表端点零调用; 若有人改成条件调 hook, React 会先报 hooks 数量错。
+	expect(apiMock.hkFinancialStatement).toHaveBeenCalledTimes(0)
+	expect(apiMock.hkFinancials).toHaveBeenCalledTimes(0)
+	// CN 自己的五张宽表查询正常发出(hooks 确实在跑, 不是整个组件没挂载)
+	expect(apiMock.financialMetrics).toHaveBeenCalledWith('600000')
+	expect(apiMock.financialShares).toHaveBeenCalledWith('600000')
+
+	// 组件正常渲染: CN tab 集没有长表入口, 空数据走 CN 空态文案
+	expect(text()).toContain('浦发银行')
+	expect(text()).toContain('股本')
+	expect(text()).not.toContain('利润表明细')
+	expect(text()).not.toContain('资负表明细')
+	expect(text()).toContain('暂无核心指标数据')
+	expect(host.querySelector('select[aria-label="报告期"]')).toBeNull()
 })

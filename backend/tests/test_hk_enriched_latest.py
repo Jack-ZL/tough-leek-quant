@@ -19,6 +19,8 @@ import datetime as dt
 import polars as pl
 import pytest
 
+from app import repository as repo_mod
+from app.parquet import ENRICHED_STORAGE_SCHEMA
 from app.services.fs_utils import atomic_write_parquet
 from app.services.instrument_sync_hk import HK_INSTRUMENT_RELPATH
 from app.tickflow.repository import _HK_ENRICHED_WARMUP_DAYS, DataStore, KlineRepository
@@ -316,3 +318,111 @@ def test_ashare_cache_unaffected_by_hk_writes(repo):
     assert df_cn.is_empty() or not any(
         s.endswith(".HK") for s in df_cn["symbol"].to_list()
     ), "A 股 enriched 缓存里出现了港股行"
+
+
+# ---------------------------------------------------------------------------
+# 批量区间读取 (get_hk_enriched_range): 只投影存储列, 绝不重算指标
+# ---------------------------------------------------------------------------
+
+def _count_scans(monkeypatch) -> list[int]:
+    """计 ``scan_enriched_parquet`` 次数 —— 缓存命中与否的唯一可观测证据。"""
+    calls: list[int] = []
+    real = repo_mod.scan_enriched_parquet
+
+    def _counting(*args, **kwargs):
+        calls.append(1)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(repo_mod, "scan_enriched_parquet", _counting)
+    return calls
+
+
+def test_range_window_over_limit_returns_none(repo):
+    """🔴 超过 300 天窗口 → fail-closed 返回 None (本读取器不重算, 无预热窗理由)。"""
+    repo.append_hk_enriched(_enriched_frame("00700.HK", _dates(5), _ramp(5)))
+    assert repo.get_hk_enriched_range(END - dt.timedelta(days=301), END) is None
+    # 恰好 300 天仍放行: 上限拦的是「超过」, 不是「达到」
+    df = repo.get_hk_enriched_range(END - dt.timedelta(days=300), END)
+    assert df is not None and df.height == 5
+
+
+def test_range_projects_storage_columns_only(repo):
+    """🔴 只投影**已落盘**的存储列; 指标列被剔除而不是补 null 冒充「算过了」。"""
+    repo.append_hk_enriched(_enriched_frame("00700.HK", _dates(5), _ramp(5)))
+    start, end = END - dt.timedelta(days=4), END
+
+    df = repo.get_hk_enriched_range(start, end)
+    assert df is not None
+    assert set(df.columns) <= set(ENRICHED_STORAGE_SCHEMA), "投影出了非存储列"
+    assert "ma5" not in df.columns
+    assert df["close"].to_list() == _ramp(5), "close 必须是落盘的前复权值, 不得重算"
+
+    picked = repo.get_hk_enriched_range(
+        start, end, columns=["symbol", "date", "close", "ma5"]
+    )
+    assert picked is not None and picked.columns == ["symbol", "date", "close"]
+    # 请求的全是指标列 → 无存储列可投影, 如实 None
+    assert repo.get_hk_enriched_range(start, end, columns=["ma5"]) is None
+
+
+def test_range_second_call_hits_cache(repo, monkeypatch):
+    """同参二次调用命中缓存: 自选端点在 tick 上每拍调一次, 重扫就是 IO 热点。"""
+    repo.append_hk_enriched(_enriched_frame("00700.HK", _dates(5), _ramp(5)))
+    calls = _count_scans(monkeypatch)
+    start, end = END - dt.timedelta(days=4), END
+    kwargs = {"symbols": ["00700.HK"], "columns": ["symbol", "date", "close"]}
+
+    first = repo.get_hk_enriched_range(start, end, **kwargs)
+    second = repo.get_hk_enriched_range(start, end, **kwargs)
+    assert first is not None and second is not None
+    assert len(calls) == 1, f"同参二次调用仍重扫 ({len(calls)} 次)"
+
+    repo.get_hk_enriched_range(start, end)  # 参数变了 = 另一个 key, 必须重扫
+    assert len(calls) == 2
+
+
+def test_range_caches_none_result(repo, monkeypatch):
+    """None 也缓存: 否则从未同步港股的用户每拍都重试一次注定失败的 scan。"""
+    calls = _count_scans(monkeypatch)
+    start, end = END - dt.timedelta(days=4), END
+    assert repo.get_hk_enriched_range(start, end) is None
+    assert repo.get_hk_enriched_range(start, end) is None
+    assert len(calls) == 1, f"空结果未缓存 ({len(calls)} 次 scan)"
+
+
+def test_invalidate_hk_enriched_clears_range_cache(repo, monkeypatch):
+    """显式失效必须连区间缓存一起清 (两份缓存共用一个失效入口)。"""
+    repo.append_hk_enriched(_enriched_frame("00700.HK", _dates(5), _ramp(5)))
+    start, end = END - dt.timedelta(days=4), END
+    assert repo.get_hk_enriched_range(start, end).height == 5
+
+    calls = _count_scans(monkeypatch)
+    repo.get_hk_enriched_range(start, end)
+    assert calls == [], "前置条件: 第二次应命中缓存"
+
+    repo.invalidate_hk_enriched()
+    df = repo.get_hk_enriched_range(start, end)
+    assert len(calls) == 1, "失效后仍读旧缓存"
+    assert df is not None and df.height == 5
+
+
+def test_range_cache_invalidated_by_append(repo):
+    """落盘即失效: 否则同步完自选基准价仍取旧窗口 (看板显示旧数据的根因形状)。"""
+    repo.append_hk_enriched(_enriched_frame("00700.HK", _dates(5), _ramp(5)))
+    start, end = END - dt.timedelta(days=4), END
+    assert repo.get_hk_enriched_range(start, end).height == 5
+
+    newer = END + dt.timedelta(days=1)
+    repo.append_hk_enriched(_enriched_frame("00700.HK", [newer], [200.0]))
+    df = repo.get_hk_enriched_range(start, newer)
+    assert df is not None and df.height == 6, "append 后区间缓存未失效"
+
+
+def test_clear_cache_drops_hk_range_cache(repo):
+    """``clear_cache`` (清数据/重置) 必须连港股区间缓存一起清。"""
+    repo.append_hk_enriched(_enriched_frame("00700.HK", _dates(5), _ramp(5)))
+    repo.get_hk_enriched_range(END - dt.timedelta(days=4), END)
+    assert repo._hk_enriched_range_cache is not None, "前置条件: 缓存应已建"
+    repo.clear_cache()
+    assert repo._hk_enriched_range_cache is None
+    assert repo._hk_enriched_range_key is None

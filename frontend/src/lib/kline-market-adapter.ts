@@ -35,8 +35,8 @@ import { QK } from '@/lib/queryKeys'
  * 详情弹窗里哪些能力对该市场**已就绪**。
  *
  * 🔴 `false` 的语义是「入口直接隐藏」(方案 §8 规则 4), 不是「渲染出来但为空」:
- * 一个必然失败的按钮比没有按钮更糟 —— 用户点了自选, 后端 `watchlist.py` 零市场
- * 感知会把港股代码当 A 股存进去, 然后列表页永远拉不到它的行情。
+ * 一个必然失败的按钮比没有按钮更糟 —— 例如监控引擎只跑 A 股信号链路, 给港股
+ * 渲染「添加监控」只会让用户建一条永远不触发的规则。
  *
  * ⚠️ **与后端能力矩阵的分工**(改任一侧前先读这段, 否则会静默漂移):
  * - 后端 `data_providers/capabilities.py` 的 `CAPABILITY_REGISTRY[*].markets`
@@ -55,8 +55,8 @@ export interface KlineCapabilities {
 	 * 加入/移出自选。后端 `/api/watchlist/enriched` 已按 `is_hk_symbol` 把港股行分流到
 	 * 港股最新日快照缓存; 自选页搜索框也已跟随全局市场(`/instruments/search?market=`
 	 * 各市场搜各自维表, 不合并) ⇒ 港股 true。
-	 * ⚠️ 仍为 null 的一项: `pct_since_added`(加入日基准价取自 A 股 enriched 缓存,
-	 * 港股无对应历史行) —— 前端渲染成「—」, 是诚实降级不是 bug。
+	 * `pct_since_added` 同样已就绪: 港股基准价走后端 `get_hk_enriched_range`(只读
+	 * 已落盘的前复权 close), 与 A 股同口径(基准日 <= 加入日, 超出历史窗口才为 null)。
 	 */
 	readonly watchlist: boolean
 	/** 监控规则与点位提醒。监控引擎只跑 A 股信号 ⇒ 港股 false。 */

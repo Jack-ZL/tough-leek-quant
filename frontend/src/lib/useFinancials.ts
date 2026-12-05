@@ -129,7 +129,8 @@ export function useFinancialTable(market: Market, tab: FinancialTab, symbol?: st
 /**
  * 触发同步。返回 `FinancialSyncOutcome`:
  * A 股 → `{started, reason}`(同步阻塞在请求里, 进度靠 status 轮询);
- * 港股 → `{jobId}`(重任务槽, 进度靠 `api.pipelineJob(jobId)` 轮询)。
+ * 港股宽表 → `{jobId}`(重任务槽, 进度靠 `api.pipelineJob(jobId)` 轮询);
+ * 港股长表 → `{started, rows, status}`(秒级单表, 无 job, 需带 symbol)。
  */
 export function useFinancialTableSync(market: Market) {
 	const qc = useQueryClient()
@@ -137,8 +138,8 @@ export function useFinancialTableSync(market: Market) {
 	const invalidate = () => {
 		source.invalidateKeys.forEach(queryKey => qc.invalidateQueries({queryKey}))
 	}
-	return useMutation<FinancialSyncOutcome, Error, string>({
-		mutationFn: (table: string) => source.syncTable(table),
+	return useMutation<FinancialSyncOutcome, Error, {table: string; symbol?: string}>({
+		mutationFn: ({table, symbol}) => source.syncTable(table, symbol),
 		// 点击瞬间先失效一次: A 股让后端 is_syncing=True 立刻反映到 UI;
 		// 港股此刻还没有 job_id, 真正的完成失效由页面的 job 轮询负责。
 		onMutate: invalidate,

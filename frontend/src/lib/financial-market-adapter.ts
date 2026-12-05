@@ -34,6 +34,7 @@ import {
 	type FinancialStatus,
 	type HkFinancialsResponse,
 	type HkFinancialsStatus,
+	type HkFinancialStatementResponse,
 } from '@/lib/api'
 import { type Market } from '@/lib/market'
 import { marketContent, symbolMarket, type MarketContent } from '@/lib/marketContent'
@@ -43,6 +44,9 @@ import { type QueryObserverOptions } from '@tanstack/react-query'
 /** 全部可能的财务表 tab(跨市场并集)。渲染哪些由 `source.tabs` 决定。 */
 export const ALL_FINANCIAL_TABS = [
 	'metrics', 'income', 'balance_sheet', 'cash_flow', 'shares',
+	// 港式/IFRS 报表**长表**(一行一个会计科目), 与上面四张宽表投影是两份数据:
+	// 宽表只有汇总口径, 明细科目(销售及分销费用/融资成本/其他全面收益…)只在长表里。
+	'statement_income', 'statement_balance',
 ] as const
 
 export type FinancialTab = (typeof ALL_FINANCIAL_TABS)[number]
@@ -97,6 +101,16 @@ export interface FinancialTableMeta {
 export interface FinancialTableData {
 	readonly rows: readonly FinancialRow[]
 	readonly meta: FinancialTableMeta | null
+	/**
+	 * 长表 payload(一行一个会计科目, 科目名由上游给出)。
+	 * 宽表市场不提供 ⇒ `undefined`; 读端据此**按数据形状**分派渲染, 不判市场。
+	 */
+	readonly statement?: {
+		readonly items: readonly Record<string, any>[]
+		/** 报告期去重降序; 切换报告期在前端过滤, 后端一次全回不分页。 */
+		readonly reportDates: readonly string[]
+		readonly accountStandard: string | null
+	} | null
 }
 
 /** 同步状态卡片(页面顶部那一排)。 */
@@ -133,6 +147,9 @@ export interface FinancialSyncOutcome {
 	/** A 股: 后端是否真的开始了(防并发时会 `started=false` + reason)。 */
 	readonly started?: boolean
 	readonly reason?: string
+	/** 秒级单表同步(无 job)的落盘行数与后端自报状态(`ok` / `empty`)。 */
+	readonly rows?: number
+	readonly status?: string
 }
 
 /**
@@ -162,6 +179,13 @@ export interface FinancialMarketSource {
 	readonly capabilities: FinancialCapabilities
 	/** 渲染哪些 tab、按什么顺序。 */
 	readonly tabs: readonly FinancialTab[]
+	/**
+	 * 走**秒级单表同步**的 tab(单标的长表, 后端同步执行、不占重任务槽)。
+	 * 空数组 = 该市场所有表都走 `syncAllLabel` 那条主同步路径。
+	 * 🔴 用数据成员而不是第三个能力位: 「这个 tab 属于长表」是**表级**事实,
+	 * 能力位是市场级的, 表达不了「同一市场两种同步行为」。
+	 */
+	readonly statementTabs: readonly FinancialTab[]
 	/** 页面副标题(说清这个市场有哪几张表)。 */
 	readonly pageSubtitle: string
 	/** 页头一行说明: 数据住在哪、与别的市场是否混算、币种口径。 */
@@ -188,7 +212,8 @@ export interface FinancialMarketSource {
 	orgTypeHint(meta: FinancialTableMeta | null): string | null
 	/** 报告期旁的补充标签(港股: 年报/中报/一季报/三季报); 无 → `null`。 */
 	periodBadge(row: FinancialRow): string | null
-	syncTable(table: string): Promise<FinancialSyncOutcome>
+	/** `symbol` 仅秒级单表同步需要(按标的拉长表); 整批同步忽略它。 */
+	syncTable(table: string, symbol?: string): Promise<FinancialSyncOutcome>
 	/** 同步成功后要失效的 query key。 */
 	readonly invalidateKeys: readonly (readonly unknown[])[]
 }
@@ -210,6 +235,9 @@ const CN_TAB_LABELS: Record<FinancialTab, string> = {
 	balance_sheet: '资产负债表',
 	cash_flow: '现金流量表',
 	shares: '股本',
+	// A 股没有长表; 标签仍要给全(Record 是全表), 但不会出现在 CN_TABS 里。
+	statement_income: '利润表明细',
+	statement_balance: '资负表明细',
 }
 
 const CN_TABS: readonly FinancialTab[] = [
@@ -293,18 +321,25 @@ const CN_FIELD_DEFS: Record<FinancialTab, readonly FinancialFieldDef[]> = {
 		{ key: 'total_shares', label: '总股本', fmt: 'amount' },
 		{ key: 'float_shares', label: '流通股本', fmt: 'amount' },
 	],
+	statement_income: [],
+	statement_balance: [],
 }
 
 /** A 股一表一端点。key 必须与 `lib/useFinancials.ts` 的 `FINANCIAL_QK` 逐字一致。 */
 const CN_TABLE_REQUESTS: Record<
 	FinancialTab,
-	(symbol?: string) => { queryKey: readonly unknown[]; queryFn: () => Promise<{ data?: any[] }> }
+	| ((symbol?: string) => { queryKey: readonly unknown[]; queryFn: () => Promise<{ data?: any[] }> })
+	| null
 > = {
 	metrics: s => ({ queryKey: QK.financialsMetrics(s), queryFn: () => api.financialMetrics(s) }),
 	income: s => ({ queryKey: QK.financialsIncome(s), queryFn: () => api.financialIncome(s) }),
 	balance_sheet: s => ({ queryKey: QK.financialsBalanceSheet(s), queryFn: () => api.financialBalanceSheet(s) }),
 	cash_flow: s => ({ queryKey: QK.financialsCashFlow(s), queryFn: () => api.financialCashFlow(s) }),
 	shares: s => ({ queryKey: QK.financialsShares(s), queryFn: () => api.financialShares(s) }),
+	// null = A 股没有这张表 ⇒ tableQuery 返回停用查询。保留 Record 全键是为了
+	// 新增 tab 时**编译期**就提醒「这个市场要不要给它一个端点」。
+	statement_income: null,
+	statement_balance: null,
 }
 
 function cnStatusView(s: FinancialStatus | undefined): FinancialStatusView {
@@ -330,6 +365,7 @@ const CN_SOURCE: FinancialMarketSource = {
 	content: marketContent('CN'),
 	capabilities: { perTableSync: true, jobSync: false, sharesTable: true, aiAnalysis: true },
 	tabs: CN_TABS,
+	statementTabs: [],
 	pageSubtitle: '利润表 / 资负表 / 现金流 / 关键指标 / 股本 / AI分析',
 	headerHint: '',
 	searchPlaceholder: '输入股票代码或名称，如 600000 / 浦发',
@@ -349,7 +385,10 @@ const CN_SOURCE: FinancialMarketSource = {
 		refetchInterval: query => (query.state.data?.syncing ? 3_000 : false),
 	}),
 	tableQuery: (tab, symbol) => {
-		const req = CN_TABLE_REQUESTS[tab](symbol)
+		const build = CN_TABLE_REQUESTS[tab]
+		// 该市场没有这张表 ⇒ 停用查询(仍返回对象, 保 hooks 数量恒定)。
+		if (!build) return UNAVAILABLE_TABLE
+		const req = build(symbol)
 		return {
 			queryKey: req.queryKey,
 			queryFn: req.queryFn,
@@ -379,6 +418,8 @@ const HK_TAB_LABELS: Record<FinancialTab, string> = {
 	cash_flow: '现金流量表',
 	// 港股没有这张表; 标签仍要给全(Record 是全表), 但不会出现在 HK_TABS 里。
 	shares: '股本',
+	statement_income: '利润表明细',
+	statement_balance: '资负表明细',
 }
 
 /**
@@ -386,6 +427,18 @@ const HK_TAB_LABELS: Record<FinancialTab, string> = {
  * 渲染一个必然为空的 tab 会让用户以为同步失败(方案 §8 规则 4: 入口直接隐藏)。
  */
 const HK_TABS: readonly FinancialTab[] = ['metrics', 'income', 'balance_sheet', 'cash_flow']
+
+/**
+ * 港式报表长表 —— 与上面四张宽表**是两份数据**: 宽表由主指标投影(全市场一次同步),
+ * 长表按标的单独同步(全市场要 835~1276 页), 故这两个 tab 走秒级单表同步。
+ */
+const HK_STATEMENT_TABS: readonly FinancialTab[] = ['statement_income', 'statement_balance']
+
+/** tab → 后端 `table` 参数(`income` / `balance`)。 */
+const HK_STATEMENT_TABLE: Partial<Record<FinancialTab, 'income' | 'balance'>> = {
+	statement_income: 'income',
+	statement_balance: 'balance',
+}
 
 /**
  * 港股字段表 —— 只列**后端投影确实带出**的列(权威: `HK_CANONICAL_PROJECTION`
@@ -435,6 +488,10 @@ const HK_FIELD_DEFS: Record<FinancialTab, readonly FinancialFieldDef[]> = {
 		{ key: 'net_financing_cash_flow', label: '融资活动现金流净额', fmt: 'amount' },
 	],
 	shares: [],
+	// 长表的科目由上游逐行给出(港式/IFRS 表述), 没有固定字段表 ⇒ 空数组,
+	// 读端据 `statement` payload 渲染动态科目行。
+	statement_income: [],
+	statement_balance: [],
 }
 
 /** 后端 `GET /api/hk/financials` 的 limit 上限是 80; 财务页看最近几期即可。 */
@@ -492,9 +549,10 @@ const HK_SOURCE: FinancialMarketSource = {
 	market: 'HK',
 	content: marketContent('HK'),
 	capabilities: { perTableSync: false, jobSync: true, sharesTable: false, aiAnalysis: true },
-	tabs: HK_TABS,
-	pageSubtitle: '利润表 / 资负表 / 现金流 / 关键指标 / AI分析',
-	headerHint: '港股财务与 A 股分开存储（financials_hk/），需单独同步；四张表都由主指标宽表投影，一次同步即全部就绪。港股无股本表（数据源不提供该口径）。',
+	tabs: [...HK_TABS, ...HK_STATEMENT_TABS],
+	statementTabs: HK_STATEMENT_TABS,
+	pageSubtitle: '利润表 / 资负表 / 现金流 / 关键指标 / 报表明细 / AI分析',
+	headerHint: '港股财务与 A 股分开存储（financials_hk/），需单独同步；四张宽表都由主指标投影，一次同步即全部就绪。报表明细是港式/IFRS 科目长表，按标的单独同步。港股无股本表（数据源不提供该口径）。',
 	searchPlaceholder: '输入港股代码或名称，如 00700 / 腾讯',
 	searchExample: '支持港股代码或名称模糊匹配，如 00700 / 腾讯',
 	syncAllLabel: '同步港股财务',
@@ -509,6 +567,36 @@ const HK_SOURCE: FinancialMarketSource = {
 		staleTime: 60_000,
 	}),
 	tableQuery: (tab, symbol) => {
+		const stmtTable = HK_STATEMENT_TABLE[tab]
+		if (stmtTable) {
+			return {
+				// 长表一标的一表一 key; 前缀 'hk-financials' 已被 invalidateKeys 覆盖。
+				queryKey: QK.hkFinancialStatement(symbol ?? '', stmtTable),
+				queryFn: () => api.hkFinancialStatement(symbol ?? '', stmtTable),
+				enabled: !!symbol,
+				staleTime: 300_000,
+				select: (d: HkFinancialStatementResponse) => ({
+					// 长表没有「一行一期」的宽表行 ⇒ rows 空, 渲染走 statement。
+					rows: [],
+					meta: {
+						synced: !!d?.synced,
+						reportCurrency: d?.report_currency ?? null,
+						// 长表只给编报币种; 计价币种/机构类型/每手股数由宽表提供, 这里不猜。
+						pricingCurrency: null,
+						currencyWarning: null,
+						orgType: null,
+						lotSize: null,
+						periods: d?.report_dates?.length ?? null,
+						latestReportDate: d?.report_dates?.[0] ?? null,
+					},
+					statement: {
+						items: d?.items ?? [],
+						reportDates: d?.report_dates ?? [],
+						accountStandard: d?.account_standard ?? null,
+					},
+				}),
+			}
+		}
 		// 能力位为 false 的表直接停用(入口也在 tabs 里被摘掉, 这里是第二道保险)。
 		if (!HK_TABS.includes(tab)) return UNAVAILABLE_TABLE
 		return {
@@ -521,8 +609,10 @@ const HK_SOURCE: FinancialMarketSource = {
 			select: (d: HkFinancialsResponse) => ({ rows: d?.tables?.[tab] ?? [], meta: hkMeta(d) }),
 		}
 	},
-	tableEmptyHint: (_tab, symbol) =>
-		`港股财务里还没有 ${symbol ?? '该标的'} 的数据。点顶部「同步港股财务」拉取主指标宽表（四张表都从它投影，一次同步即全部就绪）；若刚同步过仍为空，说明该标的不在东财港股财务覆盖范围内。`,
+	tableEmptyHint: (tab, symbol) =>
+		HK_STATEMENT_TABLE[tab]
+			? `还没有 ${symbol ?? '该标的'} 的港式报表明细。长表按标的单独同步（全市场太大），点「同步本表」拉取；若同步后仍为空，说明该标的不在东财港股报表覆盖范围内。`
+			: `港股财务里还没有 ${symbol ?? '该标的'} 的数据。点顶部「同步港股财务」拉取主指标宽表（四张表都从它投影，一次同步即全部就绪）；若刚同步过仍为空，说明该标的不在东财港股财务覆盖范围内。`,
 	amountNote: (meta) => {
 		if (!meta) return null
 		// 🔴 币种文案以后端 `currency_warning` 为准, 前端不另备一份(见 marketContent
@@ -540,7 +630,13 @@ const HK_SOURCE: FinancialMarketSource = {
 	// 港股报告期类型必须显示: 财年结日不固定在年末(阿里 6 月底是「一季报」),
 	// 且中报是**审阅**数不可年化 —— 光看 period_end 会误判。
 	periodBadge: row => (typeof row?.period_name === 'string' && row.period_name ? row.period_name : null),
-	async syncTable() {
+	async syncTable(table, symbol) {
+		const stmtTable = HK_STATEMENT_TABLE[table as FinancialTab]
+		if (stmtTable) {
+			// 秒级单表同步: 后端同步执行、不占重任务槽 ⇒ 没有 job 可轮询。
+			const r = await api.hkSyncFinancialStatement(symbol!, stmtTable)
+			return { started: true, rows: r.rows, status: r.status }
+		}
 		const r = await api.hkSyncFinancials({})
 		return { jobId: r.job_id, started: true }
 	},

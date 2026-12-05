@@ -98,6 +98,40 @@ def _watchlist(monkeypatch, symbols: list[str]) -> None:
     )
 
 
+def _watchlist_added(monkeypatch, added: dict[str, dt.date]) -> None:
+    """按「加入日」构造自选。
+
+    added_at 取该日 **UTC 正午**: 端点按北京时区换算日期 (§3.3), 正午两边同一天,
+    避免测试因跨日而算错基准日。
+    """
+    monkeypatch.setattr(
+        wl_api.watchlist, "list_symbols",
+        lambda: [
+            {
+                "symbol": s,
+                "added_at": dt.datetime.combine(d, dt.time(12), tzinfo=dt.UTC).isoformat(),
+            }
+            for s, d in added.items()
+        ],
+    )
+
+
+def _stub_cn_base(monkeypatch, repo, dates: list[dt.date], closes: list[float]) -> None:
+    """定点 stub A 股历史区间 (混排对照组用; 本文件被测对象是港股口径)。"""
+    frame = _enriched_frame(CN, dates, closes)
+    monkeypatch.setattr(
+        repo, "get_enriched_history_span", lambda: (dates[0], dates[-1]), raising=True
+    )
+
+    def _range(start, end, symbols=None, columns=None):
+        out = frame.filter((pl.col("date") >= start) & (pl.col("date") <= end))
+        if symbols is not None:
+            out = out.filter(pl.col("symbol").is_in(list(symbols)))
+        return out.select(columns) if columns else out
+
+    monkeypatch.setattr(repo, "get_enriched_range", _range, raising=True)
+
+
 def _stub_cn_enriched(
     monkeypatch, repo, rows: list[dict], as_of: dt.date = END
 ) -> None:
@@ -266,21 +300,128 @@ def test_pure_ashare_watchlist_never_touches_hk_reader(repo, monkeypatch):
     def _boom(**kwargs):
         raise AssertionError("纯 A 股自选却调用了 get_hk_enriched_latest")
 
+    def _boom_range(*args, **kwargs):
+        raise AssertionError("纯 A 股自选却调用了 get_hk_enriched_range")
+
     monkeypatch.setattr(repo, "get_hk_enriched_latest", _boom, raising=True)
+    # 区间读取器同样钉住: 基准价分市场取数后, 纯 A 股路径不得顺手扫一次港股历史
+    monkeypatch.setattr(repo, "get_hk_enriched_range", _boom_range, raising=True)
     res = _call(repo)
     assert res["dates"]["hk"] is None
     assert len(res["rows"]) == 1
 
 
-def test_pct_since_added_is_null_for_hk(repo, monkeypatch):
-    """「加入后涨跌幅」基准价只覆盖 A 股历史缓存 → 港股如实为 null, 不凑数。"""
-    _watchlist(monkeypatch, [HK])
+# ---------------------------------------------------------------------------
+# 「加入后涨跌幅」: 港股基准价走独立历史区间读取器
+# ---------------------------------------------------------------------------
+
+def test_pct_since_added_uses_hk_qfq_base_close(repo, monkeypatch):
+    """🔴 港股按**前复权基准价**算加入后涨跌幅 (小数比例), 不再恒 null。
+
+    基准价取 ``get_hk_enriched_range`` 读到的已落盘 ``close`` (前复权), 口径与 A 股
+    一致: 基准日 <= 加入日。拿 ``raw_close`` 当基准会在除权后算出一个假收益。
+    """
+    added_day = END - dt.timedelta(days=2)
+    _watchlist_added(monkeypatch, {HK: added_day})
     _seed_hk(repo)
     _stub_cn_enriched(monkeypatch, repo, [])
 
     row = _row(_call(repo), HK)
     assert "pct_since_added" in row, "列必须存在 (否则前端排序/筛选静默失效)"
+    base = _ramp(80)[-3]  # 加入日 (END-2) 当天那根
+    assert row["pct_since_added"] == pytest.approx(_ramp(80)[-1] / base - 1.0)
+
+
+def test_hk_added_before_window_degrades_to_null(repo, monkeypatch):
+    """加入日早于 300 天窗口 → 该标的 null, 且**不塞进读取器** (避免无界 scan)。
+
+    同批的新标的必须照常算出来: 一只越界不该拖垮整列 (A 股侧同语义)。
+    """
+    other = "09988.HK"
+    _watchlist_added(monkeypatch, {
+        HK: END - dt.timedelta(days=2),
+        other: END - dt.timedelta(days=400),
+    })
+    _seed_hk(repo)
+    repo.append_hk_enriched(_enriched_frame(other, _dates(80), _ramp(80, 80.0)))
+    _stub_cn_enriched(monkeypatch, repo, [])
+
+    seen: list[list[str]] = []
+    real = repo.get_hk_enriched_range
+
+    def _spy(start, end, symbols=None, columns=None):
+        seen.append(list(symbols or []))
+        return real(start, end, symbols=symbols, columns=columns)
+
+    monkeypatch.setattr(repo, "get_hk_enriched_range", _spy, raising=True)
+
+    res = _call(repo)
+    assert _row(res, other)["pct_since_added"] is None, "超窗标的必须降级为 null"
+    assert _row(res, HK)["pct_since_added"] is not None, "超窗标的拖垮了同批新标的"
+    assert seen, "前置条件: 新标的应触发一次区间读取"
+    assert all(other not in syms for syms in seen), "超窗标的仍被塞进读取器"
+
+
+def test_hk_added_after_data_end_falls_back_to_last_day(repo, monkeypatch):
+    """加入日晚于本地数据末日 (尚未同步) → 基准价回落到末日, 不是整体 null。"""
+    _watchlist_added(monkeypatch, {HK: END + dt.timedelta(days=5)})
+    _seed_hk(repo)
+    _stub_cn_enriched(monkeypatch, repo, [])
+
+    row = _row(_call(repo), HK)
+    assert row["pct_since_added"] == pytest.approx(0.0), "基准价未回落到数据末日"
+
+
+def test_hk_added_on_non_trading_day_falls_back_to_previous(repo, monkeypatch):
+    """加入日落在非交易日 (数据里缺那天) → 回落到**前一交易日**的收盘价。"""
+    gap = END - dt.timedelta(days=2)
+    kept = [d for d in _dates(6) if d != gap]
+    closes = [100.0 + i for i in range(len(kept))]
+    repo.append_hk_enriched(_enriched_frame(HK, kept, closes))
+    _watchlist_added(monkeypatch, {HK: gap})
+    _stub_cn_enriched(monkeypatch, repo, [])
+
+    row = _row(_call(repo), HK)
+    prev = closes[kept.index(gap - dt.timedelta(days=1))]
+    assert row["pct_since_added"] == pytest.approx(closes[-1] / prev - 1.0)
+
+
+def test_mixed_market_base_prices_use_own_market(repo, monkeypatch):
+    """🔴 混排时两列各按**本市场**基准价算: 港股不得借用 A 股历史缓存, 反之亦然。"""
+    cn_closes = [1800.0, 1810.0, 1820.0, 1830.0, 1840.0]
+    _watchlist_added(monkeypatch, {
+        CN: END - dt.timedelta(days=2),
+        HK: END - dt.timedelta(days=4),
+    })
+    _seed_hk(repo)
+    _stub_cn_base(monkeypatch, repo, _dates(5), cn_closes)
+    _stub_cn_enriched(monkeypatch, repo, [{
+        "symbol": CN, "close": cn_closes[-1], "prev_close": cn_closes[-2],
+        "change_pct": 0.55, "amount": 1e9, "turnover_rate": 1.0,
+    }])
+
+    res = _call(repo)
+    assert _row(res, CN)["pct_since_added"] == pytest.approx(1840.0 / 1820.0 - 1.0)
+    hk_base = _ramp(80)[-5]  # END-4
+    assert _row(res, HK)["pct_since_added"] == pytest.approx(_ramp(80)[-1] / hk_base - 1.0)
+
+
+def test_hk_range_reader_failure_degrades_both_columns(repo, monkeypatch):
+    """读取器抛异常 → 两列**仍存在**且为 null, 主表行情不受影响 (装饰列不拖垮自选)。"""
+    _watchlist_added(monkeypatch, {HK: END - dt.timedelta(days=2)})
+    _seed_hk(repo)
+    _stub_cn_enriched(monkeypatch, repo, [])
+
+    def _boom(*args, **kwargs):
+        raise RuntimeError("港股历史区间读取失败")
+
+    monkeypatch.setattr(repo, "get_hk_enriched_range", _boom, raising=True)
+
+    row = _row(_call(repo), HK)
+    assert "added_at" in row and "pct_since_added" in row, "降级时两列必须存在"
     assert row["pct_since_added"] is None
+    assert row["added_at"] is None
+    assert row["close"] == pytest.approx(_ramp(80)[-1]), "装饰列失败污染了主表行情"
 
 
 # ---------------------------------------------------------------------------

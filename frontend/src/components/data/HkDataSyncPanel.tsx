@@ -13,8 +13,9 @@
  * 3. **复权凭据缺失/失效只解释、不给绕过按钮** —— `sync_hk_adj_factor` 没有 HTTP
  *    入口, 唯一正解是等下一轮定时流水线; 给个「强制重算」等于教用户拆 fail-closed 闸门。
  */
-import { useMutation, useQueryClient } from '@tanstack/react-query'
-import { Loader2, CheckCircle2, AlertTriangle, CircleDashed, RefreshCw, Table2 } from 'lucide-react'
+import { useState } from 'react'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { Loader2, CheckCircle2, AlertTriangle, CircleDashed, RefreshCw, Table2, CalendarClock } from 'lucide-react'
 import { api, type HkDataStatus } from '@/lib/api'
 import { QK } from '@/lib/queryKeys'
 import { toast } from '@/components/Toast'
@@ -44,8 +45,39 @@ function range(a: string | null | undefined, b: string | null | undefined): stri
 	return `${a ?? '?'} ~ ${b ?? '?'}`
 }
 
+type HkSchedule = { enabled: boolean; hour: number; minute: number; include_cny_counter: boolean }
+
+const HK_SCHEDULE_FALLBACK: HkSchedule = { enabled: false, hour: 16, minute: 40, include_cny_counter: false }
+
+function clampInt(v: string, max: number): number {
+	const n = Number.parseInt(v, 10)
+	if (Number.isNaN(n)) return 0
+	return Math.min(max, Math.max(0, n))
+}
+
 export function HkDataSyncPanel({ status, isLoading, isRunning, onStart }: Props) {
 	const qc = useQueryClient()
+
+	// 自动同步开关此前只有 API 没有入口 ⇒ 定时链路(含财务低频补数)默认永不触发。
+	// 复用集中的 preferences key, 不另起并行 key。
+	const { data: sched } = useQuery({
+		queryKey: QK.preferences,
+		queryFn: api.preferences,
+		select: (p) => p.hk_sync_schedule,
+	})
+	// draft 为 null 表示「未编辑」, 直接显示服务端值; 保存成功后清空回到服务端口径,
+	// 避免 refetch 覆盖用户正在编辑的输入。
+	const [draft, setDraft] = useState<HkSchedule | null>(null)
+	const form = draft ?? sched ?? HK_SCHEDULE_FALLBACK
+
+	const saveSchedule = useMutation({
+		mutationFn: (body: HkSchedule) => api.setHkSyncSchedule(body),
+		onSuccess: (r) => {
+			setDraft(null)
+			toast(r.enabled ? `港股自动同步已开启: 工作日 ${String(r.hour).padStart(2, '0')}:${String(r.minute).padStart(2, '0')}` : '港股自动同步已关闭', 'success')
+			qc.invalidateQueries({ queryKey: QK.preferences })
+		},
+	})
 
 	// 维表同步是**同步执行**的秒级请求, 不产生 job ⇒ 自己管 pending 与失效。
 	const syncDim = useMutation({
@@ -205,6 +237,59 @@ export function HkDataSyncPanel({ status, isLoading, isRunning, onStart }: Props
 
 	return (
 		<div className="space-y-4">
+			{/* 自动同步 (定时开关) */}
+			<div className="space-y-2 rounded-btn border border-border bg-elevated/40 px-3 py-2.5">
+				<div className="flex items-center justify-between gap-2">
+					<label className="inline-flex items-center gap-1.5 text-xs font-medium text-foreground">
+						<input
+							type="checkbox"
+							checked={form.enabled}
+							onChange={(e) => setDraft({ ...form, enabled: e.target.checked })}
+							className="h-3.5 w-3.5 accent-[var(--color-accent)]"
+						/>
+						<CalendarClock className="h-3.5 w-3.5 text-muted" />
+						自动同步
+					</label>
+					<div className="flex items-center gap-1.5">
+						<input
+							type="number" min={0} max={23} aria-label="小时"
+							value={form.hour}
+							onChange={(e) => setDraft({ ...form, hour: clampInt(e.target.value, 23) })}
+							className="w-12 rounded-btn border border-border bg-surface px-1.5 py-1 text-center font-mono text-xs tabular-nums text-foreground"
+						/>
+						<span className="text-xs text-muted">:</span>
+						<input
+							type="number" min={0} max={59} aria-label="分钟"
+							value={form.minute}
+							onChange={(e) => setDraft({ ...form, minute: clampInt(e.target.value, 59) })}
+							className="w-12 rounded-btn border border-border bg-surface px-1.5 py-1 text-center font-mono text-xs tabular-nums text-foreground"
+						/>
+						<button
+							onClick={() => saveSchedule.mutate(form)}
+							disabled={saveSchedule.isPending || !sched}
+							title={!sched ? '偏好读取中, 暂不可保存' : '保存后立即注册/移除定时任务'}
+							className="inline-flex items-center gap-1 rounded-btn border border-border bg-surface px-2 py-1 text-xs text-foreground transition-colors hover:border-accent/50 disabled:pointer-events-none disabled:opacity-40"
+						>
+							{saveSchedule.isPending && <Loader2 className="h-3 w-3 animate-spin" />}
+							保存
+						</button>
+					</div>
+				</div>
+				<label className="inline-flex items-center gap-1.5 text-[10px] text-muted">
+					<input
+						type="checkbox"
+						checked={form.include_cny_counter}
+						onChange={(e) => setDraft({ ...form, include_cny_counter: e.target.checked })}
+						className="h-3 w-3 accent-[var(--color-accent)]"
+					/>
+					含人民币柜台 (同一公司的另一个交易代码, 会显著增加请求量)
+				</label>
+				<div className="text-[10px] leading-relaxed text-muted">
+					工作日按港股时间 (UTC+8) 定时同步维表 / 日K / 复权因子 / enriched / 指数; 财务主指标每 7 天自动补一次。
+					A 股有数据任务在跑时本轮自动让路, 不会挤掉 A 股盘后管道。
+				</div>
+			</div>
+
 			{/* 画像列表 */}
 			<div className="space-y-1">
 				{rows.map((r) => (

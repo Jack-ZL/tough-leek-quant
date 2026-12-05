@@ -186,7 +186,7 @@ export function Financials() {
 		if (source.capabilities.jobSync) {
 			// 整批任务制: 后端立刻回 job_id, 之后靠轮询。没有「第几张表」的概念,
 			// 所以**不设** syncStartedAt —— 那套推算依赖每表 last_sync, 港股没有。
-			syncMut.mutate(table, {
+			syncMut.mutate({table}, {
 				onSuccess: (r) => {
 					if (r.jobId) setJobId(r.jobId)
 					else toast('同步未能开始:后端未返回任务号', 'error')
@@ -197,7 +197,7 @@ export function Financials() {
 		// 记录开始时间: 全量同步判断所有财务表, 单表同步只判断这一张
 		setSyncStartedAt(Date.now())
 		setSyncSingleTable(table === 'all' ? null : table)
-		syncMut.mutate(table, {
+		syncMut.mutate({table}, {
 			onSuccess: (r) => {
 				// 后端 trigger 立即返回 started 状态;若被防并发跳过(已有同步在进行),
 				// 给用户明确反馈,并清空本次误设的记录。

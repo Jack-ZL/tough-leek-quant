@@ -12,6 +12,8 @@ const mocks = vi.hoisted(() => ({
   hkFinancialsStatus: vi.fn(),
   hkFinancials: vi.fn(),
   hkSyncFinancials: vi.fn(),
+  hkFinancialStatement: vi.fn(),
+  hkSyncFinancialStatement: vi.fn(),
 }))
 
 vi.mock('@/lib/api', () => ({ api: mocks }))
@@ -203,8 +205,11 @@ describe('query key: 两个市场前缀互斥, 跨市场不得沿用缓存', () 
     expect(hk.tableQuery('metrics', '00700.HK').queryKey[0]).toBe('hk-financials')
   })
 
-  it('🔴 港股四张表**共用一个 key**: 后端一次返回全部四表, 靠 select 各取一片 ⇒ 去重成一次请求', () => {
-    const keys = hk.tabs.map(t => hk.tableQuery(t, '00700.HK').queryKey)
+  it('🔴 港股四张宽表**共用一个 key**: 后端一次返回全部四表, 靠 select 各取一片 ⇒ 去重成一次请求', () => {
+    // 长表(statementTabs)是另一份数据, 一标的一表一 key, 不参与共用。
+    const wide = hk.tabs.filter(t => !hk.statementTabs.includes(t))
+    const keys = wide.map(t => hk.tableQuery(t, '00700.HK').queryKey)
+    expect(keys).toHaveLength(4)
     for (const k of keys) expect(k).toEqual(keys[0])
     expect(keys[0]).toEqual(QK.hkFinancials('00700.HK', 8))
   })
@@ -291,9 +296,10 @@ describe('请求分派: 各打各的端点', () => {
     expect(mocks.financialShares).toHaveBeenCalledWith('600000.SH')
   })
 
-  it('🔴 港股四张表都打同一个端点(一次拿全), 不是一表一请求', async () => {
+  it('🔴 港股四张宽表都打同一个端点(一次拿全), 不是一表一请求', async () => {
     mocks.hkFinancials.mockResolvedValue({ symbol: '00700.HK', synced: true, tables: {} })
-    for (const tab of hk.tabs) await runQuery(hk.tableQuery(tab, '00700.HK'))
+    const wide = hk.tabs.filter(t => !hk.statementTabs.includes(t))
+    for (const tab of wide) await runQuery(hk.tableQuery(tab, '00700.HK'))
     expect(mocks.hkFinancials).toHaveBeenCalledTimes(4)
     for (const call of mocks.hkFinancials.mock.calls) {
       expect(call).toEqual(['00700.HK', { limit: 8 }])
@@ -307,6 +313,76 @@ describe('请求分派: 各打各的端点', () => {
     mocks.hkSyncFinancials.mockResolvedValue({ job_id: 'j-1', reused: false })
     expect(await hk.syncTable('all')).toEqual({ jobId: 'j-1', started: true })
     expect(mocks.hkSyncFinancials).toHaveBeenCalledWith({})
+  })
+})
+
+describe('港式报表长表: 第三种同步行为按「表级事实」分派, 不判市场', () => {
+  const STMT = ['statement_income', 'statement_balance'] as const
+
+  it('statementTabs 是 source 级数据成员: A 股空, 港股两 tab', () => {
+    expect(cn.statementTabs).toEqual([])
+    expect(hk.statementTabs).toEqual([...STMT])
+    for (const t of STMT) {
+      expect(hk.tabs).toContain(t)
+      expect(cn.tabs).not.toContain(t)
+    }
+  })
+
+  it('长表一表一 key, 且与宽表 key 不同(两份数据不得互相复用缓存)', async () => {
+    mocks.hkFinancialStatement.mockResolvedValue({ symbol: '00700.HK', synced: true, items: [] })
+    const kIncome = hk.tableQuery('statement_income', '00700.HK').queryKey
+    const kBalance = hk.tableQuery('statement_balance', '00700.HK').queryKey
+    expect(kIncome).toEqual(QK.hkFinancialStatement('00700.HK', 'income'))
+    expect(kBalance).toEqual(QK.hkFinancialStatement('00700.HK', 'balance'))
+    expect(kIncome).not.toEqual(kBalance)
+    expect(kIncome).not.toEqual(QK.hkFinancials('00700.HK', 8))
+    // 前缀仍在 hk-financials 下 ⇒ 同步后被 invalidateKeys 覆盖
+    expect(kIncome[0]).toBe('hk-financials')
+    await runQuery(hk.tableQuery('statement_income', '00700.HK'))
+    expect(mocks.hkFinancialStatement).toHaveBeenCalledWith('00700.HK', 'income')
+    expect(mocks.hkFinancials).not.toHaveBeenCalled()
+  })
+
+  it('长表 select: rows 空 + statement payload; 缺字段不抛', () => {
+    const sel = hk.tableQuery('statement_income', '00700.HK').select as (d: any) => any
+    const out = sel({
+      synced: true, report_currency: 'HKD', account_standard: 'IFRS',
+      report_dates: ['2026-06-30', '2025-12-31'],
+      items: [{ report_date: '2026-06-30', item_name: '营业额', amount: 100, yoy_ratio: 9.64 }],
+    })
+    expect(out.rows).toEqual([])
+    expect(out.statement.items).toHaveLength(1)
+    expect(out.statement.reportDates).toEqual(['2026-06-30', '2025-12-31'])
+    expect(out.statement.accountStandard).toBe('IFRS')
+    expect(out.meta).toMatchObject({
+      synced: true, reportCurrency: 'HKD', latestReportDate: '2026-06-30', periods: 2,
+    })
+    expect(sel(undefined).statement).toEqual({ items: [], reportDates: [], accountStandard: null })
+  })
+
+  it('🔴 长表同步走秒级单表(带 symbol), 不进重任务槽', async () => {
+    mocks.hkSyncFinancialStatement.mockResolvedValue({ status: 'ok', rows: 42, report_dates: [] })
+    expect(await hk.syncTable('statement_balance', '00700.HK')).toEqual({
+      started: true, rows: 42, status: 'ok',
+    })
+    expect(mocks.hkSyncFinancialStatement).toHaveBeenCalledWith('00700.HK', 'balance')
+    expect(mocks.hkSyncFinancials).not.toHaveBeenCalled()
+    // 上游没有该标的 → status:'empty' 原样透出, 不冒充成功
+    mocks.hkSyncFinancialStatement.mockResolvedValue({ status: 'empty', rows: 0, report_dates: [] })
+    expect((await hk.syncTable('statement_income', '00700.HK')).status).toBe('empty')
+  })
+
+  it('A 股没有长表 ⇒ 停用查询(仍返回对象, 保 hooks 数量恒定)', () => {
+    for (const t of STMT) {
+      const q = cn.tableQuery(t, '600000.SH')
+      expect(q.enabled).toBe(false)
+      expect(q).not.toHaveProperty('select')
+    }
+  })
+
+  it('长表空态引导「同步本表」, 宽表仍引导顶部整批同步', () => {
+    expect(hk.tableEmptyHint('statement_income', '00700.HK')).toContain('同步本表')
+    expect(hk.tableEmptyHint('income', '00700.HK')).toContain('同步港股财务')
   })
 })
 

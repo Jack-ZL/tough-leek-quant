@@ -34,7 +34,7 @@ A 股关键路径**。这条要求在本仓库里有个不显然的坑 —— ``
 A 股请求会互相排队 —— 这是**保护**而非危害, 且默认时刻(16:40 HKT)本就与 A 股
 盘后管道(默认 15:35)错开。
 
-一轮定时同步包含**两条独立链路**
+一轮定时同步包含**三条独立链路**
 --------------------------------
 
 :func:`hk_sync_task` 依次跑:
@@ -43,15 +43,19 @@ A 股请求会互相排队 —— 这是**保护**而非危害, 且默认时刻(
    enriched → 重建视图, 带 fail-closed 依赖链。
 2. :func:`run_hk_index_sync` —— 港股**指数** (腾讯 ``ifzq`` 日K): 与个股**源不同、
    表不同、失败语义不同**, 因此个股阶段的任何早退都不连带指数不同步。
+3. :func:`run_hk_financial_sync` —— 港股**财务主指标** (东财 datacenter): 低频,
+   距上次落盘满 7 天才真拉, 同样不受个股阶段成败影响。
 
-两条链路共用同一个调度开关 (``hk_sync_schedule.enabled``) 与同一套隔离纪律
+三条链路共用同一个调度开关 (``hk_sync_schedule.enabled``) 与同一套隔离纪律
 (不进 job_store / 不占执行槽 / 单向让路 / 异常全吞)。指数日K另有手动入口
 ``POST /api/hk/sync_index_daily``, 供指数页单独补数。
 """
 
 from __future__ import annotations
 
+import contextlib
 import logging
+import time
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
@@ -70,6 +74,13 @@ HK_SYNC_TIMEZONE = "Asia/Hong_Kong"
 
 #: ``on_progress`` 每标的回调一次, 2900+ 标的会刷爆日志, 按固定步长节流。
 _PROGRESS_LOG_EVERY = 200
+
+#: 财务主指标的最小重同步间隔 (天)。用「距上次落盘满 N 天」的 mtime 闸门而不是
+#: 固定 weekday: weekday 闸门在「那天让路/失败」时会静默漏一整周, 而 mtime 闸门
+#: 自愈 —— 失败不推进 mtime, 次日自动重试; 首次开启当天即补齐。
+#: ``main_indicator/part.parquet`` 只由 ``sync_hk_main_indicator`` 写入, 其 mtime
+#: 即上次成功同步时刻, 语义可靠。财报按季披露, 7 天足够新鲜。
+_HK_FIN_SYNC_INTERVAL_DAYS = 7
 
 
 def _throttled_progress(stage: str) -> Callable[[int, int], None]:
@@ -318,13 +329,75 @@ def run_hk_index_sync(repo: KlineRepository) -> dict[str, Any]:
     return result
 
 
+def run_hk_financial_sync(
+    repo: KlineRepository, *, now_ts: float | None = None
+) -> dict[str, Any]:
+    """按需补一轮港股**财务主指标** (东财 datacenter), 与个股/指数链路独立。
+
+    低频闸门
+    --------
+
+    财报按季披露, 没必要每个交易日全市场重拉。以 ``main_indicator/part.parquet``
+    的 mtime 为「上次成功同步时刻」, 不满 :data:`_HK_FIN_SYNC_INTERVAL_DAYS` 天
+    直接返回 ``fresh`` 且**零上游请求**。文件缺失/stat 失败视为无限旧 → 立即补。
+
+    为什么不做 ``refresh_cache()`` / ``rebuild_views()``
+    ---------------------------------------------------
+
+    * ``refresh_cache()`` 会连带重建 **A 股** enriched 缓存, 违背本模块「港股不得
+      危及 A 股关键路径」的隔离纪律。
+    * ``financials_hk`` 不注册 DuckDB 视图 (见 :mod:`app.services.financial_sync_hk`
+      模块注释), 读取直接走 parquet, 无视图可刷。
+    * ``instruments_hk`` 是 live glob 视图, ``repo.get_hk_instruments`` 是 mtime
+      失效缓存 —— ``lot_size`` 回填后两者都会自动看到新数据。唯一需要显式通知的是
+      数据页统计缓存, 故只调 ``invalidate_data_cache(None)``。
+
+    ``on_progress`` 刻意不传: 本函数的回调是 ``(stage, pct, msg)`` 三参, 与
+    :func:`_throttled_progress` 产出的 ``(done, total)`` 两参不兼容, 只记起止日志。
+    """
+    from app.services import financial_sync_hk
+
+    reason = _yield_to_ashare()
+    if reason:
+        logger.info("港股财务同步跳过: %s", reason)
+        return {"fin_status": "yielded"}
+
+    data_dir = repo.store.data_dir
+    path = financial_sync_hk.hk_financials_path(data_dir, "main_indicator")
+    try:
+        age = (now_ts if now_ts is not None else time.time()) - path.stat().st_mtime
+        if age < _HK_FIN_SYNC_INTERVAL_DAYS * 86400:
+            return {"fin_status": "fresh"}
+    except OSError:
+        # 尚未同步过 (或文件不可读) → 视为无限旧, 继续补齐。
+        pass
+
+    logger.info("港股财务同步开始 (主指标, 距上次落盘已满 %d 天)", _HK_FIN_SYNC_INTERVAL_DAYS)
+    try:
+        rows = financial_sync_hk.sync_hk_main_indicator(data_dir)
+    except Exception as e:  # noqa: BLE001
+        logger.warning("港股财务同步失败(已隔离): %s", e)
+        return {"fin_status": "failed", "fin_error": str(e)}
+
+    # lot_size 回填改写了 instruments_hk, 数据页统计需标记过期。跨层 import 与
+    # services/data_integrity.py 同款: 缓存失效失败绝不能让同步本身算失败。
+    with contextlib.suppress(Exception):
+        from app.api.data import invalidate_data_cache
+
+        invalidate_data_cache(None)
+
+    logger.info("港股财务同步完成: 主指标 %d 行", rows)
+    return {"fin_status": "ok", "fin_rows": rows}
+
+
 def hk_sync_task(repo: KlineRepository) -> dict[str, Any] | None:
-    """APScheduler 入口: 让路检查 → 个股同步 → 指数同步 → 吞掉一切异常。
+    """APScheduler 入口: 让路检查 → 个股 → 指数 → 财务 → 吞掉一切异常。
 
     返回 result dict 仅供测试/日志断言; 调度路径不消费返回值。
 
-    🔴 指数阶段**不受个股阶段成败影响**: 个股抛未预期异常时仍会跑指数
-    (理由见 :func:`run_hk_index_sync`)。只有「让路」和「两段都炸」才返回 None。
+    🔴 指数段与财务段都**不受个股阶段成败影响**: 个股抛未预期异常时仍会跑它们
+    (理由见 :func:`run_hk_index_sync` / :func:`run_hk_financial_sync`)。只有「让路」
+    和「三段都炸」才返回 None。
     """
     reason = _yield_to_ashare()
     if reason:
@@ -348,9 +421,15 @@ def hk_sync_task(repo: KlineRepository) -> dict[str, Any] | None:
         logger.exception("港股指数同步未预期失败(已隔离, A 股调度不受影响)")
         index = None
 
-    if stock is None and index is None:
+    try:
+        fin = run_hk_financial_sync(repo)
+    except Exception:
+        logger.exception("港股财务同步未预期失败(已隔离, A 股调度不受影响)")
+        fin = None
+
+    if stock is None and index is None and fin is None:
         return None
-    return {**(stock or {}), **(index or {})}
+    return {**(stock or {}), **(index or {}), **(fin or {})}
 
 
 def register_hk_job(scheduler, repo: KlineRepository) -> bool:

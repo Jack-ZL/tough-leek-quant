@@ -38,7 +38,10 @@ export interface HkStockDailyPanelProps {
 	renderer?: ChartRenderer
 	height?: number
 	dateRange?: { start: string; end: string }
-	/** 加入自选日。港股暂无自选入口(后端 watchlist 零市场感知), 恒为 null。 */
+	/**
+	 * 加入自选日。由 `StockPreviewDialogContent` 经 `cnDateFromUtc(added_at)` 透传,
+	 * 与 A 股同一口径(UTC → 北京日期); 未加入自选时为 null, 图表不画竖线。
+	 */
 	addedDate?: string | null
 }
 

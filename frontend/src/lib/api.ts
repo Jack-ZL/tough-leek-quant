@@ -4408,6 +4408,8 @@ export interface Preferences {
 	depth_polling_interval: number
 	depth_finalize_time: { hour: number; minute: number }
 	review_schedule: { enabled: boolean; hour: number; minute: number }
+	/** 港股定时同步 (工作日, 港股时区); 与 A 股盘后管道单向让路, 默认关闭 */
+	hk_sync_schedule: { enabled: boolean; hour: number; minute: number; include_cny_counter: boolean }
 	review_push_channels: string[]
 	review_push_mode?: 'auto' | 'manual'
 	/** 用户自定义复盘系统提示词；空串 = 使用内置默认模板 */
@@ -5759,6 +5761,17 @@ export const api = {
 		request<HkSyncJobAccepted>('/api/hk/sync_enriched', {
 			method: 'POST', body: JSON.stringify(body ?? {}), timeoutMs: COMPUTE_REQUEST_TIMEOUT_MS,
 		}),
+	/**
+	 * 保存港股定时同步开关/时刻, 后端立即注册或移除 APScheduler job。
+	 * 一轮定时同步含维表/日K/复权因子/enriched/指数, 财务主指标另按 7 天低频闸门补。
+	 */
+	setHkSyncSchedule: (body: {
+		enabled: boolean; hour: number; minute: number; include_cny_counter?: boolean
+	}) =>
+		request<{ enabled: boolean; hour: number; minute: number; include_cny_counter: boolean }>(
+			'/api/settings/preferences/hk-sync-schedule',
+			{ method: 'PUT', body: JSON.stringify(body) },
+		),
 	updateRealtimeMonitorConfig: (cfg: {
 		sse_refresh_pages?: Record<string, boolean>
 		strategy_monitor_enabled?: boolean

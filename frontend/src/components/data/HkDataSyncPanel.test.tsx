@@ -3,13 +3,14 @@ import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import { api, type HkDataStatus } from '@/lib/api'
+import { api, type HkDataStatus, type Preferences } from '@/lib/api'
 import { QK } from '@/lib/queryKeys'
 import { toast } from '@/components/Toast'
 import { HkDataSyncPanel } from './HkDataSyncPanel'
 
 vi.mock('@/lib/api', () => ({ api: {
   hkSyncInstruments: vi.fn(), hkSyncDaily: vi.fn(), hkSyncEnriched: vi.fn(),
+  preferences: vi.fn(), setHkSyncSchedule: vi.fn(),
 } }))
 vi.mock('@/components/Toast', () => ({ toast: vi.fn() }))
 
@@ -63,6 +64,9 @@ beforeEach(() => {
   root = createRoot(host)
   client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } })
   client.setQueryData(QK.hkStatus, emptyStatus())
+  vi.mocked(api.preferences).mockResolvedValue({
+    hk_sync_schedule: { enabled: false, hour: 16, minute: 40, include_cny_counter: false },
+  } as unknown as Preferences)
 })
 afterEach(async () => {
   await act(async () => root.unmount())
@@ -150,8 +154,9 @@ it('复权凭据损坏与「没跑过」分开报, 且不给绕过闸门的按�
   expect(host.textContent).toContain('读不出来')
   expect(host.textContent).toContain('版本迁移')
   expect(host.textContent).not.toContain('复权因子从未同步')
-  // 只有三个同步入口, 没有「强制重算复权」这类拆闸门的按钮
-  expect(host.querySelectorAll('button')).toHaveLength(3)
+  // 三个同步入口 + 自动同步「保存」, 没有「强制重算复权」这类拆闸门的按钮
+  expect(host.querySelectorAll('button')).toHaveLength(4)
+  expect(host.textContent).not.toContain('强制重算')
 })
 
 it('部分标的未覆盖时说明这就是行数偏少的原因', async () => {
@@ -189,4 +194,81 @@ it('有任务在跑时三个入口全禁用 (与 A 股共用重任务槽)', asyn
   expect(disabled('同步日K')).toBe(true)
   expect(disabled('重算指标')).toBe(true)
   expect(host.textContent).toContain('已有数据任务在跑')
+})
+
+// ============================================================
+// 自动同步开关: 没有它, 定时链路(含财务 7 天补数)默认永不触发
+// ============================================================
+
+function checkbox(index: number): HTMLInputElement {
+  return host.querySelectorAll('input[type=checkbox]')[index] as HTMLInputElement
+}
+function numberInput(label: string): HTMLInputElement {
+  return host.querySelector(`input[aria-label="${label}"]`) as HTMLInputElement
+}
+async function setNumber(input: HTMLInputElement, value: string) {
+  const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
+  await act(async () => {
+    setter.call(input, value)
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+    await new Promise(r => setTimeout(r, 10))
+  })
+}
+
+it('自动同步区块按服务端偏好回显', async () => {
+  vi.mocked(api.preferences).mockResolvedValue({
+    hk_sync_schedule: { enabled: true, hour: 9, minute: 5, include_cny_counter: true },
+  } as unknown as Preferences)
+  await render(fullStatus())
+  expect(checkbox(0).checked).toBe(true)
+  expect(checkbox(1).checked).toBe(true)
+  expect(numberInput('小时').value).toBe('9')
+  expect(numberInput('分钟').value).toBe('5')
+  expect(host.textContent).toContain('财务主指标每 7 天自动补一次')
+})
+
+it('保存透传完整 schedule, 成功后失效 preferences', async () => {
+  vi.mocked(api.setHkSyncSchedule).mockResolvedValue({
+    enabled: true, hour: 16, minute: 40, include_cny_counter: false,
+  })
+  const spy = vi.spyOn(client, 'invalidateQueries')
+  await render(fullStatus())
+  await act(async () => { checkbox(0).click(); await new Promise(r => setTimeout(r, 10)) })
+  await click('保存')
+  expect(api.setHkSyncSchedule).toHaveBeenCalledWith({
+    enabled: true, hour: 16, minute: 40, include_cny_counter: false,
+  })
+  expect(spy).toHaveBeenCalledWith({ queryKey: QK.preferences })
+  expect(toast).toHaveBeenCalledWith(expect.stringContaining('已开启'), 'success')
+})
+
+it('时/分越界就地夹紧, 不提交非法时刻给后端', async () => {
+  vi.mocked(api.setHkSyncSchedule).mockResolvedValue({
+    enabled: false, hour: 23, minute: 59, include_cny_counter: false,
+  })
+  await render(fullStatus())
+  await setNumber(numberInput('小时'), '99')
+  await setNumber(numberInput('分钟'), '88')
+  await click('保存')
+  expect(api.setHkSyncSchedule).toHaveBeenCalledWith({
+    enabled: false, hour: 23, minute: 59, include_cny_counter: false,
+  })
+})
+
+it('偏好没读到时保存禁用 (不拿默认值瞎写服务端)', async () => {
+  vi.mocked(api.preferences).mockRejectedValue(new Error('偏好读取失败'))
+  await render(fullStatus())
+  expect(disabled('保存')).toBe(true)
+})
+
+it('含人民币柜台勾选透传', async () => {
+  vi.mocked(api.setHkSyncSchedule).mockResolvedValue({
+    enabled: false, hour: 16, minute: 40, include_cny_counter: true,
+  })
+  await render(fullStatus())
+  await act(async () => { checkbox(1).click(); await new Promise(r => setTimeout(r, 10)) })
+  await click('保存')
+  expect(api.setHkSyncSchedule).toHaveBeenCalledWith({
+    enabled: false, hour: 16, minute: 40, include_cny_counter: true,
+  })
 })

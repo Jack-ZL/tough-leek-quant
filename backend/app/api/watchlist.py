@@ -4,7 +4,7 @@ from __future__ import annotations
 import logging
 import math
 import time
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from typing import Callable, Literal
 
 import anyio
@@ -563,6 +563,65 @@ def _added_base_closes(
     )
 
 
+def _added_base_closes_hk(
+    repo,
+    added_dates: dict[str, date],
+    hk_symbols: set[str],
+) -> pl.DataFrame:
+    """港股版「加入日或之前最近一个交易日」的前复权收盘价, 口径与 A 股版逐条对齐。
+
+    返回 symbol/base_close 两列表; 无可用值返回空表, 由调用方按 null 降级。
+
+    - 数据走 :meth:`KlineRepository.get_hk_enriched_range` (只读已落盘的存储列
+      ``close``, **不重算指标**), 与 A 股内存历史缓存物理隔离 —— 拿 A 股缓存去凑
+      港股基准价会静默算出一个「看起来对」的数。
+    - **窗口右端钳制在港股最新日**: 加入日晚于本地数据末日 (尚未同步) 时, 基准价
+      回落到数据末日, 而不是因为区间里一行都没有而整体降级。
+    - **早于窗口上限的标的直接丢弃**, 与 A 股「超出缓存窗即 null」同语义; 窗口常量
+      与读取器共用, 分叉会让标的在一侧被丢弃、另一侧被拒读。
+    """
+    # 函数内 import: 与 quote_service 取 repository 内部 helper 同款, 避免 api 模块
+    # 加载期就拉起整条仓库依赖链。
+    from app.repository import _HK_ENRICHED_RANGE_MAX_DAYS
+
+    targets = {s: d for s, d in added_dates.items() if s in hk_symbols}
+    if not targets:
+        return pl.DataFrame()  # 没有可算的港股标的 → 不碰 repo
+    # refresh=False: 本端点在行情 tick 热路径上, 冷缓存不得触发全量 scan+compute。
+    # 港股分支已在上面懒加载过快照, 这里只取它的日期当窗口右端 (同 A 股取 span)。
+    _, span_end = repo.get_hk_enriched_latest(refresh=False)
+    if span_end is None:
+        return pl.DataFrame()
+    end = min(max(targets.values()), span_end)
+    window_start = end - timedelta(days=_HK_ENRICHED_RANGE_MAX_DAYS)
+    in_range = {s: d for s, d in targets.items() if d >= window_start}
+    if len(in_range) < len(targets):
+        logger.debug(
+            "自选加入后涨跌幅(港股): %d/%d 只早于可查询历史 (%s 之前), 降级为 null",
+            len(targets) - len(in_range), len(targets), window_start,
+        )
+    if not in_range:
+        return pl.DataFrame()
+    # 🔴 区间取**整个窗口**而不是 [最早加入日, end]: 加入日可能落在非交易日/停牌日,
+    # 左端贴着最早加入日会让「回落到前一交易日」根本取不到行, 那只标的静默变 null。
+    # 窗口已被上限钳死 (≤300 天) 且结果按参数缓存, 多扫的分区是一次性成本。
+    hist = repo.get_hk_enriched_range(
+        window_start, end, symbols=list(in_range), columns=["symbol", "date", "close"]
+    )
+    if hist is None or hist.is_empty():
+        return pl.DataFrame()
+    added = pl.DataFrame(
+        {"symbol": list(in_range), "added_date": list(in_range.values())},
+        schema={"symbol": pl.Utf8, "added_date": pl.Date},
+    )
+    return (
+        hist.join(added, on="symbol", how="inner")
+        .filter(pl.col("date") <= pl.col("added_date"))
+        .group_by("symbol")
+        .agg(pl.col("close").sort_by(pl.col("date")).last().alias("base_close"))
+    )
+
+
 def _latest_watchlist_rows(frame: pl.DataFrame, symbols: list[str]) -> pl.DataFrame:
     """仅收敛请求的标的，按日期和行情时间选取完整行，避免关联放大。"""
     selected = frame.filter(pl.col("symbol").is_in(symbols))
@@ -792,10 +851,20 @@ def watchlist_enriched(
             schema={"symbol": pl.Utf8, "added_at": pl.Utf8},
         )
         with_base = df.join(added_at_df, on="symbol", how="left")
-        # 🔴 基准价只覆盖 A 股股票 (_added_base_closes 走 A 股 enriched 历史缓存)。
-        # 港股没有对应的历史区间读取器, 故 hk_symbols 不在集合里 → pct_since_added
-        # 如实为 null (前端渲染 "—"), 不拿 A 股缓存去凑一个数。
-        base_df = _added_base_closes(repo, _added_dates_bj(entries), set(stock_symbols))
+        # 基准价**分市场取数**: A 股走内存 enriched 历史缓存, 港股走独立的历史区间
+        # 读取器 (get_hk_enriched_range, 只读已落盘的前复权 close)。两边口径一致
+        # (基准日 <= 加入日、超窗降级 null), 但各读各的表 —— 混用会静默算错。
+        # ETF/指数仍无基准价 (只有最新日缓存), 如实为 null, 前端渲染 "—"。
+        added_dates = _added_dates_bj(entries)
+        base_df = _added_base_closes(repo, added_dates, set(stock_symbols))
+        if hk_symbols:
+            # 仅当自选真的含港股才碰港股读取器: 纯 A 股用户不该付一次港股 scan
+            base_hk = _added_base_closes_hk(repo, added_dates, hk_set)
+            if not base_hk.is_empty():
+                base_df = (
+                    base_hk if base_df.is_empty()
+                    else pl.concat([base_df, base_hk], how="diagonal_relaxed")
+                )
         if base_df.is_empty():
             # 无基准价 (缓存冷 / 全为 ETF 或超窗): 整列降级为 null
             df = with_base.with_columns(pl.lit(None, dtype=pl.Float64).alias("pct_since_added"))
