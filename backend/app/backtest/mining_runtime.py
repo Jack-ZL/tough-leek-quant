@@ -410,7 +410,9 @@ def _load_compact_factor_panel(
     full_cross_section = any(
         spec.kind == "composite" or (
             spec.kind == "custom" and (
-                spec.lang == "python" or compile_formula_cached(spec.formula_text).cross_sectional
+                spec.lang == "python"
+                # ml 推理逐行独立: 不强制全截面, 也不把模型引用 JSON 当 DSL 编译
+                or (spec.lang != "ml" and compile_formula_cached(spec.formula_text).cross_sectional)
             )
         )
         for name in ordered if (spec := get_factor(name)) is not None

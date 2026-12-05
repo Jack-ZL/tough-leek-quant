@@ -10,12 +10,16 @@ import {
 	RefreshCw,
 	Search,
 	Square,
+	Upload,
 } from 'lucide-react'
 import { EmptyState } from '@/components/EmptyState'
 import { toast } from '@/components/Toast'
+import { StockNameButton } from '@/components/dashboard/shared'
 import {
 	api,
 	type FactorColumn,
+	type MlPredictRun,
+	type MlPredictStartPayload,
 	type MlTrainRun,
 	type MlTrainStartPayload,
 } from '@/lib/api'
@@ -97,6 +101,8 @@ export function MLTrainWorkbench() {
 	const [draft, setDraft] = useState<Draft>(loadDraft)
 	const [selectedRunId, setSelectedRunId] = useState<string | null>(null)
 	const [factorQuery, setFactorQuery] = useState('')
+	const [predictDate, setPredictDate] = useState('')
+	const [predictTopN, setPredictTopN] = useState(50)
 
 	useEffect(() => {
 		localStorage.setItem(DRAFT_KEY, JSON.stringify(draft))
@@ -176,6 +182,74 @@ export function MLTrainWorkbench() {
 		},
 		onError: error => toast(`取消失败 · ${String((error as Error).message || error)}`, 'error'),
 	})
+
+	const publish = useMutation({
+		mutationFn: (runId: string) => api.mlTrainPublish(runId),
+		onSuccess: result => {
+			toast(`已发布草稿因子 · ${result.id} (可在因子库激活)`, 'success')
+		},
+		onError: error => toast(`发布失败 · ${String((error as Error).message || error)}`, 'error'),
+	})
+
+	// 预测运行历史: 列表按创建时间倒序, 客户端过滤当前训练 run 取最新一条
+	const predictRunsQuery = useQuery({
+		queryKey: QK.mlPredictRuns,
+		queryFn: () => api.mlPredictRuns(30),
+		refetchInterval: query => {
+			const items = query.state.data?.items ?? []
+			return items.some(item => ACTIVE.has(item.status)) ? 4000 : false
+		},
+	})
+	const predictInList = useMemo(() => {
+		if (!selectedRunId) return null
+		return predictRunsQuery.data?.items.find(item => item.request.train_run_id === selectedRunId) ?? null
+	}, [predictRunsQuery.data, selectedRunId])
+	const predictActive = !!predictInList && ACTIVE.has(predictInList.status)
+	const predictRunQuery = useQuery({
+		queryKey: QK.mlPredictRun(predictInList?.run_id ?? ''),
+		queryFn: () => api.mlPredictRun(predictInList!.run_id),
+		enabled: !!predictInList,
+		refetchInterval: predictActive ? 4000 : false,
+	})
+	const predictRun: MlPredictRun | null = predictRunQuery.data ?? predictInList
+
+	const predictStart = useMutation({
+		mutationFn: (payload: MlPredictStartPayload) => api.mlPredictStart(payload),
+		onSuccess: () => {
+			queryClient.invalidateQueries({ queryKey: QK.mlPredictRuns })
+			toast('预测任务已启动', 'success')
+		},
+		onError: error => toast(`启动失败 · ${String((error as Error).message || error)}`, 'error'),
+	})
+
+	const predictCancel = useMutation({
+		mutationFn: (runId: string) => api.mlPredictCancel(runId),
+		onSuccess: (_data, runId) => {
+			queryClient.invalidateQueries({ queryKey: QK.mlPredictRuns })
+			queryClient.invalidateQueries({ queryKey: QK.mlPredictRun(runId) })
+			toast('已请求取消', 'success')
+		},
+		onError: error => toast(`取消失败 · ${String((error as Error).message || error)}`, 'error'),
+	})
+
+	const predictResult = predictRun?.result ?? null
+	const predictSymbols = useMemo(
+		() => (predictResult?.items ?? []).map(item => item.symbol),
+		[predictResult],
+	)
+	const predictNames = useQuery({
+		queryKey: QK.instrumentNames(predictSymbols),
+		queryFn: () => api.instrumentNames(predictSymbols),
+		enabled: predictSymbols.length > 0,
+		staleTime: 60_000,
+	})
+
+	const submitPredict = () => {
+		if (!selectedRunId) return
+		const payload: MlPredictStartPayload = { train_run_id: selectedRunId, top_n: predictTopN }
+		if (predictDate) payload.date = predictDate
+		predictStart.mutate(payload)
+	}
 
 	const submit = () => {
 		// 去重后校验: 后端要求 2..40 个已知因子, 前置拦截省一次 422 往返
@@ -460,9 +534,96 @@ export function MLTrainWorkbench() {
 							</div>
 						)}
 
-						{/* 模型信息 */}
-						<div className="rounded-card border border-border bg-base/20 px-3 py-2 text-[10px] leading-4 text-muted" title={result.model.path}>
-							LightGBM · 树数 {result.model.num_trees} · 特征数 {result.model.feature_names.length}
+						{/* 模型信息 + 发布 */}
+						<div className="flex items-center gap-2 rounded-card border border-border bg-base/20 px-3 py-2" title={result.model.path}>
+							<span className="min-w-0 flex-1 text-[10px] leading-4 text-muted">
+								LightGBM · 树数 {result.model.num_trees} · 特征数 {result.model.feature_names.length}
+							</span>
+							<button type="button" disabled={publish.isPending}
+								onClick={() => publish.mutate(run.run_id)}
+								title="把该模型发布为 uf_ml_* 自定义因子草稿 (仅对训练截止之后的日期有效)"
+								className="inline-flex h-6 shrink-0 items-center justify-center gap-1 rounded-btn border border-border px-2 text-[9px] text-secondary transition-colors hover:border-accent/40 hover:text-accent disabled:opacity-50">
+								{publish.isPending && publish.variables === run.run_id
+									? <LoaderCircle className="h-3 w-3 animate-spin" /> : <Upload className="h-3 w-3" />}
+								发布为因子
+							</button>
+						</div>
+
+						{/* 预测: 单日期截面评分 top-N */}
+						<div>
+							<div className="mb-1.5 flex items-center gap-2 text-[10px] font-semibold text-secondary">
+								预测 (单日期截面评分)
+								<span className="font-normal text-muted">仅对训练截止 {result.panel.train_end} 之后的日期有效</span>
+							</div>
+							<div className="flex flex-wrap items-end gap-2">
+								<label>
+									<span className={LABEL}>预测日期 (留空=最新)</span>
+									<input type="date" className={`${INPUT} w-36`} value={predictDate}
+										onChange={e => setPredictDate(e.target.value)} />
+								</label>
+								<label>
+									<span className={LABEL}>Top N</span>
+									<input type="number" min={1} max={500} className={`${INPUT} w-20`} value={predictTopN}
+										onChange={e => setPredictTopN(Number(e.target.value))} />
+								</label>
+								<button type="button" disabled={predictStart.isPending} onClick={submitPredict}
+									className="inline-flex h-8 items-center justify-center gap-1.5 rounded-btn bg-accent px-3 text-xs font-medium text-white transition-colors hover:bg-accent/90 disabled:opacity-50">
+									{predictStart.isPending ? <LoaderCircle className="h-3.5 w-3.5 animate-spin" /> : <Play className="h-3.5 w-3.5" />}
+									运行预测
+								</button>
+								{predictActive && predictInList && (
+									<button type="button" disabled={predictCancel.isPending} onClick={() => predictCancel.mutate(predictInList.run_id)}
+										title="取消当前预测"
+										className="inline-flex h-8 items-center justify-center gap-1 rounded-btn border border-border px-2.5 text-xs text-secondary transition-colors hover:border-danger/40 hover:text-danger disabled:opacity-50">
+										<Square className="h-3.5 w-3.5" />
+									</button>
+								)}
+							</div>
+							{predictRun && (
+								<div className="mt-2 space-y-2">
+									<div className={`flex min-w-0 items-center gap-2 rounded-card border border-border px-3 py-2 ${predictRun.error ? 'bg-danger/5' : 'bg-base/20'}`}>
+										<StatusIcon status={predictRun.status} />
+										<div className="min-w-0 flex-1">
+											<div className="truncate text-[11px] font-medium text-foreground">
+												{statusLabel(predictRun.status)}
+												{predictRun.progress?.label ? ` · ${predictRun.progress.label}` : ''}
+											</div>
+											{predictRun.error && (
+												<div className="mt-0.5 whitespace-pre-wrap break-words text-[9px] leading-4 text-danger">{predictRun.error}</div>
+											)}
+										</div>
+										<span className="hidden max-w-40 truncate font-mono text-[9px] text-muted sm:block">{predictRun.run_id}</span>
+									</div>
+									{predictResult && (
+										<>
+											<div className="rounded-card border border-border bg-base/20 px-3 py-2 text-[10px] leading-4 text-muted">
+												{predictResult.panel.date} · 评分 {predictResult.panel.n_scored} / {predictResult.panel.n_symbols} 只 · 覆盖率 {formatPct(predictResult.panel.coverage)}
+												{' '}· horizon {predictResult.train.horizon} 日 · 耗时 {(predictResult.elapsed_ms / 1000).toFixed(1)}s
+											</div>
+											{predictResult.items.length === 0 ? (
+												<div className="rounded-card border border-border bg-base/20 px-3 py-4 text-center text-[10px] text-muted">无可评分标的</div>
+											) : (
+												<div className="overflow-x-auto rounded-card border border-border">
+													<div className="min-w-[420px]">
+														<div className="grid grid-cols-[48px_110px_minmax(120px,1fr)_90px] border-b border-border bg-base/50 px-2 py-1.5 text-[9px] font-medium text-muted">
+															<span>排名</span><span>代码</span><span>名称</span><span>得分</span>
+														</div>
+														{predictResult.items.map(item => (
+															<div key={item.symbol}
+																className="grid grid-cols-[48px_110px_minmax(120px,1fr)_90px] border-b border-border/50 px-2 py-1 text-[10px] text-secondary last:border-b-0">
+																<span className="font-mono">{item.rank}</span>
+																<span className="font-mono text-[9px]">{item.symbol}</span>
+																<StockNameButton symbol={item.symbol} name={predictNames.data?.names[item.symbol]} className="text-[10px]" />
+																<span className="font-mono text-foreground">{formatNumber(item.score, 4)}</span>
+															</div>
+														))}
+													</div>
+												</div>
+											)}
+										</>
+									)}
+								</div>
+							)}
 						</div>
 					</div>
 				)}

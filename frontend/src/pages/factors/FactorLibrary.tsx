@@ -217,6 +217,10 @@ function FactorCard({
 				<span className={`inline-flex shrink-0 rounded-btn px-1.5 py-0.5 text-[10px] font-medium ${KIND_META[item.kind].cls}`}>
 					{KIND_META[item.kind].label}
 				</span>
+				{item.lang === 'ml' && (
+					<span className="inline-flex shrink-0 rounded-btn bg-accent/10 px-1.5 py-0.5 text-[10px] font-medium text-accent"
+						title="ML 因子由模型工场发布，请在模型工场管理">ML</span>
+				)}
 				{item.archived ? (
 					<span className="inline-flex shrink-0 rounded-btn bg-muted/15 px-1.5 py-0.5 text-[10px] font-medium text-muted">已归档</span>
 				) : (
@@ -235,7 +239,7 @@ function FactorCard({
 					{item.warmup_bars > 1 ? `预热 ${item.warmup_bars} 日` : '无预热'} · {assetLabel}
 				</span>
 				<div className="flex shrink-0 items-center gap-0.5">
-					{item.kind === 'custom' && onEdit && !item.archived && (
+					{item.kind === 'custom' && item.lang !== 'ml' && onEdit && !item.archived && (
 						<button
 							type="button"
 							onClick={event => { event.stopPropagation(); onEdit(item.id) }}
@@ -365,6 +369,10 @@ function FactorDetailModal({
 						<span className={`inline-flex shrink-0 rounded-btn px-1.5 py-0.5 text-[10px] font-medium ${KIND_META[item.kind].cls}`}>
 							{KIND_META[item.kind].label}
 						</span>
+						{item.lang === 'ml' && (
+							<span className="inline-flex shrink-0 rounded-btn bg-accent/10 px-1.5 py-0.5 text-[10px] font-medium text-accent"
+								title="ML 因子由模型工场发布，请在模型工场管理">ML</span>
+						)}
 						{item.archived ? (
 							<span className="inline-flex shrink-0 rounded-btn bg-muted/15 px-1.5 py-0.5 text-[10px] font-medium text-muted">已归档</span>
 						) : (
@@ -465,7 +473,7 @@ function FactorDetailModal({
 					<Sparkles className="h-3 w-3" />
 					生成策略
 				</button>
-				{item.kind === 'custom' && onEdit && (
+				{item.kind === 'custom' && item.lang !== 'ml' && onEdit && (
 					<button
 						type="button"
 						onClick={() => { onClose(); onEdit(item.id) }}

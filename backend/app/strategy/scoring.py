@@ -294,6 +294,7 @@ def _materialize_scoring_layer(frame: pl.DataFrame, names: Collection[str]) -> p
     # 缓存故障一律回退现算, 不影响正确性。
     from app.factors.dsl import FACTOR_COLUMN, compile_formula_cached
     from app.factors.materialize_cache import cache_key, get_cached, put_cached
+    from app.factors.ml_model import compile_ml_model_cached
     from app.factors.py_expr import compile_python_expression_cached
     from app.factors.tdx.translate import compile_tdx_formula_cached
 
@@ -311,6 +312,8 @@ def _materialize_scoring_layer(frame: pl.DataFrame, names: Collection[str]) -> p
             compiled = compile_python_expression_cached(spec.formula_text)
         elif lang == "tdx":
             compiled = compile_tdx_formula_cached(spec.formula_text)
+        elif lang == "ml":
+            compiled = compile_ml_model_cached(spec.formula_text)
         else:
             compiled = compile_formula_cached(spec.formula_text)
         if not getattr(compiled, "ok", True):

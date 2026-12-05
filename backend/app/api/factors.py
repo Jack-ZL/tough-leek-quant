@@ -85,6 +85,10 @@ def _compile_by_lang(formula: str, lang: str):
         return compile_python_expression(formula)
     if lang == "tdx":
         return compile_tdx_formula(formula)
+    if lang == "ml":
+        from app.factors.ml_model import compile_ml_model
+
+        return compile_ml_model(formula)
     return compile_formula(formula)
 
 

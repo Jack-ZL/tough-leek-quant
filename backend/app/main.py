@@ -233,6 +233,20 @@ async def _application_lifespan(app: FastAPI):
         logger.warning(
             "recovered %d interrupted ml_train runs", recovered_ml_train_runs
         )
+    # ML 模型工场 (P2): 单日期截面预测, 独立 namespace; 与训练共用 heavy 槽。
+    with startup_phase(logger, "ml predict manager initialization"):
+        ml_predict_manager = MiningJobManager(
+            store.data_dir,
+            kind="ml_predict",
+            store=MiningRunStore(store.data_dir, namespace="ml_predict"),
+        )
+    with startup_phase(logger, "ml predict run recovery"):
+        recovered_ml_predict_runs = ml_predict_manager.recover_interrupted()
+    app.state.ml_predict_manager = ml_predict_manager
+    if recovered_ml_predict_runs:
+        logger.warning(
+            "recovered %d interrupted ml_predict runs", recovered_ml_predict_runs
+        )
     # 在接受回测请求前固定 managed generation，避免首批并发 worker 各自创建版本。
     if settings.backtest_matrix_disk_cache_enabled:
         try:
@@ -592,6 +606,9 @@ async def _application_lifespan(app: FastAPI):
         mlmanager = getattr(app.state, "ml_train_manager", None)
         if mlmanager:
             mlmanager.shutdown()
+        mlpmanager = getattr(app.state, "ml_predict_manager", None)
+        if mlpmanager:
+            mlpmanager.shutdown()
         if app.state.scheduler:
             app.state.scheduler.shutdown(wait=False)
         ps = getattr(app.state, "pull_scheduler", None)

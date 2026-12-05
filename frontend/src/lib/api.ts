@@ -2686,7 +2686,8 @@ export interface FactorColumn {
 export type FactorKind = 'base' | 'virtual' | 'composite' | 'custom'
 export type FactorStability = 'stable' | 'experimental' | 'deprecated'
 /** 公式语言档位 (P1-17): 同一段文本在不同档位下语义不同, 必须随因子一起存取 */
-export type FactorLang = 'dsl' | 'python' | 'tdx'
+/** ml 档只经模型工场发布端点创建, 编辑器/校验不支持 (库列表只读展示) */
+export type FactorLang = 'dsl' | 'python' | 'tdx' | 'ml'
 
 export interface FactorLibraryItem {
 	id: string
@@ -3392,6 +3393,63 @@ export interface MlTrainRun {
 	holdout?: MlTrainHoldoutStats | null
 	elapsed_ms?: number | null
 	result?: MlTrainResult | null
+}
+
+// ===== ML predict (P2: 单日期截面评分) =====
+export interface MlPredictStartPayload {
+	train_run_id: string
+	date?: string
+	top_n?: number
+	force?: boolean
+}
+
+export interface MlPredictPanelInfo {
+	date: string
+	n_symbols: number
+	n_scored: number
+	coverage: number | null
+}
+
+export interface MlPredictTrainInfo {
+	train_run_id: string
+	train_end: string
+	horizon: number
+	asset_type: string
+	model_sha256: string
+}
+
+export interface MlPredictItem {
+	rank: number
+	symbol: string
+	score: number | null
+}
+
+export interface MlPredictResult {
+	status: string
+	algorithm_version: string
+	run_id: string
+	request: { train_run_id: string; date: string; top_n: number }
+	train: MlPredictTrainInfo
+	panel: MlPredictPanelInfo
+	items: MlPredictItem[]
+	elapsed_ms: number
+}
+
+// 列表投影 (compact): 成功带 panel/train; 详情 (full) 带 result (含 items)。
+export interface MlPredictRun {
+	run_id: string
+	status: EvolutionRunStatus
+	request: Record<string, unknown>
+	created_at: string | null
+	updated_at: string | null
+	started_at: string | null
+	finished_at: string | null
+	error: string | null
+	progress?: MlTrainRunProgress | null
+	panel?: MlPredictPanelInfo | null
+	train?: MlPredictTrainInfo | null
+	elapsed_ms?: number | null
+	result?: MlPredictResult | null
 }
 
 export type ResearchCandidateKind = 'factor' | 'strategy'
@@ -6556,6 +6614,30 @@ export const api = {
 
 	mlTrainCancel: (runId: string) =>
 		request<MlTrainRun>(`/api/ml/runs/${encodeURIComponent(runId)}/cancel`, {
+			method: 'POST',
+		}),
+
+	mlTrainPublish: (runId: string, payload: { label?: string; description?: string } = {}) =>
+		request<{ ok: boolean; id: string; version: number; label: string }>(
+			`/api/ml/runs/${encodeURIComponent(runId)}/publish`,
+			{ method: 'POST', body: JSON.stringify(payload) },
+		),
+
+	// ===== ML predict (P2) =====
+	mlPredictRuns: (limit = 30) =>
+		request<{ items: MlPredictRun[] }>(`/api/ml/predictions?limit=${limit}`),
+
+	mlPredictRun: (runId: string) =>
+		request<MlPredictRun>(`/api/ml/predictions/${encodeURIComponent(runId)}`),
+
+	mlPredictStart: (payload: MlPredictStartPayload) =>
+		request<MlPredictRun>('/api/ml/predictions', {
+			method: 'POST',
+			body: JSON.stringify(payload),
+		}),
+
+	mlPredictCancel: (runId: string) =>
+		request<MlPredictRun>(`/api/ml/predictions/${encodeURIComponent(runId)}/cancel`, {
 			method: 'POST',
 		}),
 

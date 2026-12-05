@@ -1,12 +1,15 @@
-"""ML 模型工场 P1 HTTP API: 启动 / 列表 / 详情 / 取消。
+"""ML 模型工场 HTTP API: 训练 (P1) + 预测/发布 (P2)。
 
-复用 MiningJobManager (kind="ml_train") 与 MiningRunStore (namespace="ml_train"),
-进程模型、取消、恢复与挖掘/守护/进化一致。训练在 spawned worker 子进程执行
-(共用 mining heavy 槽), 结果与模型工件落 data_dir/research/ml_train/runs/{run_id}/。
-P1 只做基线训练与评估, 不做预测/发布。
+复用 MiningJobManager (kind="ml_train"/"ml_predict") 与 MiningRunStore
+(namespace 同名), 进程模型、取消、恢复与挖掘/守护/进化一致。任务在 spawned
+worker 子进程执行 (共用 mining heavy 槽), 训练结果与模型工件落
+data_dir/research/ml_train/runs/{run_id}/。发布把模型注册为 lang="ml" 的
+uf_ml_* 自定义因子草稿 (fail-closed: 仅对训练截止之后的日期有效)。
 """
 from __future__ import annotations
 
+import hashlib
+import json
 from collections.abc import Mapping
 from datetime import date, timedelta
 from pathlib import Path
@@ -15,6 +18,7 @@ from typing import Annotated, Any, Literal
 from fastapi import APIRouter, HTTPException, Query, Request
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from app.factors import store as factor_store
 from app.factors.registry import missing_factor_ids
 from app.services.mining_jobs import (
     RUN_STATUSES,
@@ -33,10 +37,10 @@ MIN_WINDOW_PARTITIONS = 200
 DEFAULT_LOOKBACK_DAYS = 1460
 
 
-def _manager(request: Request):
-    manager = getattr(request.app.state, "ml_train_manager", None)
+def _manager(request: Request, attr: str = "ml_train_manager"):
+    manager = getattr(request.app.state, attr, None)
     if manager is None:
-        raise HTTPException(status_code=500, detail="ml_train manager 不可用")
+        raise HTTPException(status_code=500, detail=f"{attr} 不可用")
     return manager
 
 
@@ -108,11 +112,16 @@ def _project_run(store: Any, manifest: Mapping[str, Any], *, full: bool = False)
         if full:
             projected["result"] = dict(summary)
         else:
-            cv = summary.get("cv") or {}
+            # 训练/预测 summary 共用投影: panel/elapsed 恒有; cv/holdout 仅训练有;
+            # train (模型溯源) 仅预测有。items 明细只在 full 详情返回。
             projected["panel"] = summary.get("panel")
-            projected["cv"] = {"n_folds": cv.get("n_folds"), "ic_mean": cv.get("ic_mean")}
-            projected["holdout"] = summary.get("holdout")
             projected["elapsed_ms"] = summary.get("elapsed_ms")
+            cv = summary.get("cv")
+            if isinstance(cv, Mapping):
+                projected["cv"] = {"n_folds": cv.get("n_folds"), "ic_mean": cv.get("ic_mean")}
+                projected["holdout"] = summary.get("holdout")
+            if isinstance(summary.get("train"), Mapping):
+                projected["train"] = summary.get("train")
     elif isinstance(summary.get("progress"), Mapping):
         projected["progress"] = summary["progress"]
     return projected
@@ -195,3 +204,198 @@ def cancel_run(run_id: str, request: Request) -> dict[str, Any]:
     except RuntimeError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     return _project_run(manager.store, manifest)
+
+
+# ============================================================ P2: 预测
+class MLPredictStartRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    train_run_id: str = Field(pattern=r"^[A-Za-z0-9_-]{1,64}$")
+    # strict 模式下 date 类型拒收 JSON 字符串, 故收 ISO 字符串再解析
+    date: str | None = Field(default=None, pattern=r"^\d{4}-\d{2}-\d{2}$")
+    top_n: int = Field(default=50, ge=1, le=500)
+    force: bool = False
+
+
+def _train_model_context(
+    request: Request, train_run_id: str
+) -> tuple[Mapping[str, Any], str, str]:
+    """预测/发布共用前置: succeeded 训练 run + 模型工件; 返回 (summary, path, sha256)。"""
+    manager = _manager(request)
+    manifest = manager.store.get(train_run_id)
+    if manifest is None:
+        raise HTTPException(status_code=404, detail=f"ml_train run not found: {train_run_id}")
+    if manifest["status"] not in SUCCESS_RUN_STATUSES:
+        raise HTTPException(
+            status_code=409,
+            detail=f"训练 run 未成功 (status={manifest['status']}), 无法使用模型",
+        )
+    summary = manager.store.read_summary(train_run_id)
+    if not isinstance(summary, Mapping):
+        raise HTTPException(status_code=409, detail="训练 run 缺少结果摘要")
+    model_path = str((summary.get("model") or {}).get("path") or "")
+    if not model_path:
+        raise HTTPException(status_code=409, detail="训练 run 无模型工件")
+    try:
+        model_bytes = (_data_dir(request) / model_path).read_bytes()
+    except OSError as exc:
+        raise HTTPException(
+            status_code=409, detail=f"模型文件不存在或不可读: {model_path}"
+        ) from exc
+    return summary, model_path, hashlib.sha256(model_bytes).hexdigest()
+
+
+@router.post("/predictions")
+def start_prediction(payload: MLPredictStartRequest, request: Request) -> dict[str, Any]:
+    manager = _manager(request, "ml_predict_manager")
+    summary, _model_path, model_sha256 = _train_model_context(request, payload.train_run_id)
+    asset_type = str((summary.get("request") or {}).get("asset_type") or "stock")
+    try:
+        train_end = date.fromisoformat(str((summary.get("panel") or {}).get("train_end")))
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail="训练摘要缺少合法 train_end") from exc
+    partitions = enriched_partition_dates(_data_dir(request), asset_type)
+    if not partitions:
+        raise HTTPException(status_code=409, detail="无 enriched 行情数据, 请先完成盘后数据更新")
+    try:
+        predict_date = date.fromisoformat(payload.date) if payload.date else partitions[-1]
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=f"非法预测日期: {payload.date}") from exc
+    if predict_date not in partitions:
+        raise HTTPException(
+            status_code=400, detail=f"预测日期无行情分区: {predict_date.isoformat()}"
+        )
+    if predict_date <= train_end:
+        raise HTTPException(
+            status_code=409,
+            detail=f"预测日期必须晚于训练截止 {train_end.isoformat()} (拒绝样本内评分)",
+        )
+    # 指纹只统计 ≤date 的分区: 之后新增的数据不影响本次预测的幂等判定。
+    upto = [value for value in partitions if value <= predict_date]
+    worker_request = {
+        "train_run_id": payload.train_run_id,
+        "date": predict_date.isoformat(),
+        "top_n": payload.top_n,
+    }
+    fingerprint = {
+        "train_run_id": payload.train_run_id,
+        "model_sha256": model_sha256,
+        "date": predict_date.isoformat(),
+        "top_n": payload.top_n,
+        "partitions": len(upto),
+        "last_partition": upto[-1].isoformat(),
+    }
+    try:
+        manifest = manager.start(worker_request, fingerprint, force=payload.force, source="manual")
+    except (MiningRunValidationError, ValueError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except MiningRunStoreError as exc:
+        raise HTTPException(status_code=500, detail="failed to create ml_predict run") from exc
+    return _project_run(manager.store, manifest)
+
+
+@router.get("/predictions")
+def list_predictions(
+    request: Request,
+    limit: Annotated[int, Query(ge=1, le=100)] = 30,
+    status: Annotated[list[str] | None, Query()] = None,
+) -> dict[str, Any]:
+    manager = _manager(request, "ml_predict_manager")
+    statuses = None
+    if status:
+        unknown = sorted(set(status) - RUN_STATUSES)
+        if unknown:
+            raise HTTPException(status_code=400, detail=f"unsupported ml_predict statuses: {unknown}")
+        statuses = status
+    try:
+        manifests = manager.store.list_runs(limit=limit, statuses=statuses)
+    except MiningRunValidationError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except MiningRunStoreError as exc:
+        raise HTTPException(status_code=500, detail="failed to read ml_predict runs") from exc
+    return {"items": [_project_run(manager.store, item) for item in manifests]}
+
+
+@router.get("/predictions/{run_id}")
+def get_prediction(run_id: str, request: Request) -> dict[str, Any]:
+    manager = _manager(request, "ml_predict_manager")
+    manifest = manager.store.get(run_id)
+    if manifest is None:
+        raise HTTPException(status_code=404, detail=f"ml_predict run not found: {run_id}")
+    return _project_run(manager.store, manifest, full=True)
+
+
+@router.post("/predictions/{run_id}/cancel")
+def cancel_prediction(run_id: str, request: Request) -> dict[str, Any]:
+    manager = _manager(request, "ml_predict_manager")
+    try:
+        manifest = manager.cancel(run_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=f"ml_predict run not found: {run_id}") from exc
+    except RuntimeError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    return _project_run(manager.store, manifest)
+
+
+# ============================================================ P2: 发布为因子
+class MLPublishRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    label: str | None = Field(default=None, max_length=32)
+    description: str | None = Field(default=None, max_length=500)
+
+
+@router.post("/runs/{run_id}/publish")
+def publish_model(run_id: str, payload: MLPublishRequest, request: Request) -> dict[str, Any]:
+    """把训练好的模型发布为 uf_ml_* 自定义因子草稿 (幂等: 同模型只发布一次)。"""
+    summary, model_path, model_sha256 = _train_model_context(request, run_id)
+    data_dir = _data_dir(request)
+    digest = hashlib.sha1(f"{run_id}:{model_sha256}".encode()).hexdigest()[:12]
+    factor_id = f"uf_ml_{digest}"
+    for definition in factor_store.load_all(data_dir):
+        if str(definition.get("id")) == factor_id:
+            raise HTTPException(
+                status_code=409,
+                detail=f"该模型已发布过: {factor_id} (version {definition.get('version')})",
+            )
+    train_request = summary.get("request") or {}
+    reference = {
+        "algorithm_version": str(summary.get("algorithm_version") or "ml-train-v1"),
+        "asset_type": str(train_request.get("asset_type") or "stock"),
+        "feature_names": list(train_request.get("factor_names") or []),
+        "horizon": int(train_request.get("horizon") or 5),
+        "model_path": model_path,
+        "model_sha256": model_sha256,
+        "train_end": str((summary.get("panel") or {}).get("train_end")),
+    }
+    # 规范化 JSON: 模型身份 (sha256/train_end/特征) 编入 formula → 缓存键/快照零改动覆盖
+    formula = json.dumps(reference, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+    cv = summary.get("cv") or {}
+    holdout = summary.get("holdout") or {}
+    label = (payload.label or "").strip() or f"ML-{run_id[-6:]}"
+    description = (payload.description or "").strip() or (
+        f"ML 模型工场产物 | run {run_id[:8]} | 树数 {(summary.get('model') or {}).get('num_trees')} | "
+        f"horizon {reference['horizon']} | 训练截止 {reference['train_end']} | "
+        f"CV IC {cv.get('ic_mean')} | holdout IR {holdout.get('ir')}"
+    )[:500]
+    definition = {
+        "id": factor_id,
+        "kind": "custom",
+        "version": 1,
+        "label": label[:32],
+        "group": "ML",
+        "formula": formula,
+        "description": description,
+        "direction": "none",
+        "lang": "ml",
+        "status": "draft",
+        "created_at": factor_store._now(),
+        "updated_at": factor_store._now(),
+    }
+    try:
+        factor_store.to_spec(definition)  # schema/id/编译校验 (fail-closed)
+        factor_store.register_definition(definition)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    factor_store.save_one(data_dir, definition)
+    return {"ok": True, "id": factor_id, "version": 1, "label": definition["label"]}

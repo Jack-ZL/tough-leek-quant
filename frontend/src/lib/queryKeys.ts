@@ -178,6 +178,8 @@ export const QK = {
 	evolutionRun: (id: string) => ['backtest-evolution-run', id] as const,
 	mlTrainRuns: ['backtest-ml-train-runs'] as const,
 	mlTrainRun: (id: string) => ['backtest-ml-train-run', id] as const,
+	mlPredictRuns: ['backtest-ml-predict-runs'] as const,
+	mlPredictRun: (id: string) => ['backtest-ml-predict-run', id] as const,
 	labReport: ['backtest-lab-report'] as const,
 	researchCandidates: ['research-candidates'] as const,
 	strategyLinkOptions: (assetType?: 'stock' | 'etf') => assetType

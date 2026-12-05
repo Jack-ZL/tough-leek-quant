@@ -13,6 +13,7 @@ from pathlib import Path
 
 from app.definitions import DefinitionKind, JsonDefinitionStore, register_kind
 from app.factors.dsl import compile_formula
+from app.factors.ml_model import compile_ml_model
 from app.factors.py_expr import compile_python_expression
 from app.factors.registry import (
     FactorSpec,
@@ -71,8 +72,8 @@ def to_spec(definition: dict) -> FactorSpec:
     if kind == "custom":
         formula = str(definition.get("formula", ""))
         lang = str(definition.get("lang", "dsl")).strip().lower()
-        if lang not in ("dsl", "python", "tdx"):
-            raise ValueError(f"未知 lang: {lang} (可选 dsl / python / tdx)")
+        if lang not in ("dsl", "python", "tdx", "ml"):
+            raise ValueError(f"未知 lang: {lang} (可选 dsl / python / tdx / ml)")
         if lang == "python":
             # T2 表达式级 Python (P3): 依赖由 ctx 构造期登记; 显式 warmup
             # 只允许增大 (推断值是安全下限, 少算会失真)。
@@ -93,6 +94,28 @@ def to_spec(definition: dict) -> FactorSpec:
                 input_windows=compiled.input_windows,
                 declared_warmup=max(1, declared_warmup),
                 warmup_bars=max(declared_warmup, compiled.warmup_bars),
+                direction=str(definition.get("direction", "none")),  # type: ignore[arg-type]
+                stability="stable" if status == "active" else "experimental",
+            )
+        if lang == "ml":
+            # P2: 模型引用 JSON → 截面预测列; 编译期校验文件哈希 (不加载 lightgbm),
+            # 物化期懒加载 Booster。模型身份编入 formula_text, 缓存键/快照天然覆盖。
+            compiled_ml = compile_ml_model(formula)
+            if not compiled_ml.ok:
+                first = compiled_ml.errors[0]
+                raise ValueError(f"模型引用无效 [{first.code}]: {first.message}")
+            return FactorSpec(
+                id=factor_id,
+                label=label,
+                group=str(definition.get("group", "自定义")),
+                formula_text=formula,
+                kind="custom",
+                lang="ml",
+                version=int(definition.get("version", 1)),
+                dependencies=compiled_ml.dependencies,
+                input_windows=(),
+                warmup_bars=1,
+                asset_types=frozenset({compiled_ml.asset_type}),
                 direction=str(definition.get("direction", "none")),  # type: ignore[arg-type]
                 stability="stable" if status == "active" else "experimental",
             )
