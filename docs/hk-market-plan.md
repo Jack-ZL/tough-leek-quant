@@ -2667,7 +2667,9 @@ warning 横幅（`unavailable` / `stale` 均为假）与页脚（`fetched_at` �
   `custom/stock-analysis/Page.tsx` 现以 `useMarket()` 取市场并把 `market` 传给
   `StockFinancialSearch`；`stock-analysis-market-support.ts` 的 `STOCK_SEARCH_CONFIG.HK`
   与 `PRICE_ALERT_SUPPORT.HK.supported=true` 均已就位 —— 个股分析页可搜港股，
-  本节闸门 UI 可达（关键价位 `keyLevels` 对 HK 仍为 `false`，属另一回事）。
+  本节闸门 UI 可达（关键价位 `keyLevels` 对 HK 已于 2026-12-05 翻 `true`：
+  后端 `/levels` 早已按 market 分派（见「PR4 收尾」节），前端能力表同步解锁，
+  港股弹窗按标的市场查询关键价位，现价基准仍由看板日K收盘价供给）。
 - 港股资料源本身（港交所披露易 / 东财 f10 港股股东结构）**未评估**。真接入时
   `_MARKET_SUPPORT[Market.HK]` 翻 `True` 即可，闸门与前端分支都不用动 —— 这正是
   用表而不是用字面量分支的回报。

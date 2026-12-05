@@ -38,7 +38,7 @@ export function StockAnalysis() {
 	const [previewSymbol, setPreviewSymbol] = useState<string | null>(null)
 	const [showPriceAlerts, setShowPriceAlerts] = useState(false)
 	// 看板最新日K收盘价(两市场 rows 同型), 供点位提醒弹窗做现价基准;
-	// HK 无 CN 关键价位端点可查, 现价必须由看板供给。
+	// 关键价位端点由弹窗内另行查询(后端按 market 分派), 现价基准统一由看板供给。
 	const [latestClose, setLatestClose] = useState<number | null>(null)
 	const { last: lastStock, remember: rememberStock } = useLastStock('stock-analysis')
 	// 搜索范围跟全局市场走(港股态搜港股表); 市场差异住适配器表, 组件不写市场分支。

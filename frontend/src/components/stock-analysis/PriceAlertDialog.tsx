@@ -56,8 +56,8 @@ export function PriceAlertDialog({
 	const levelsQuery = useQuery({
 		queryKey: QK.stockLevels(symbol),
 		queryFn: () => api.stockAnalysisLevels(symbol, 250),
-		// 关键价位是 CN 专属链路; 不支持 keyLevels 的市场(HK)不打 CN 端点,
-		// 现价由调用方经 initialCurrentPrice 传入(分析页看板日K收盘价)。
+		// 关键价位端点按 market 分派日K读取(CN/HK 均覆盖); 不支持 keyLevels 的
+		// 市场不打端点, 现价由调用方经 initialCurrentPrice 传入(分析页看板日K收盘价)。
 		enabled: assetType === 'stock' && (market == null || PRICE_ALERT_SUPPORT[market].keyLevels),
 		staleTime: 60_000,
 	})

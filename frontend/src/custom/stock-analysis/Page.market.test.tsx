@@ -6,8 +6,8 @@
 //   3. 🔴 点位提醒按 **symbol 的市场** 闸门: 港股个股已接监控引擎(price 规则,
 //      快照延时由弹窗内徽章标注), 两市场 supported=true; 能力跟标的走而不是跟
 //      全局市场走: 切市场后「上次查看」可恢复另一市场标的。
-//   4. 🔴 能力表 Record<Market, …> 穷举; 港股 keyLevels 必须显式 false
-//      (关键价位是 CN 专属端点, 港股现价由看板日K收盘价供给)。
+//   4. 🔴 能力表 Record<Market, …> 穷举; 两市场 keyLevels 均显式 true
+//      (/levels 后端按 market 分派日K读取; 现价基准仍由看板日K收盘价供给)。
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
@@ -189,7 +189,7 @@ it('提醒能力跟标的市场走, 不跟全局市场走', async () => {
 	await settled(() => expect(h.alertDialogSymbols).toContain('00700.HK'))
 })
 
-it('能力表穷举所有市场, 港股点位提醒显式开启但关键价位显式关闭', () => {
+it('能力表穷举所有市场, 两市场点位提醒与关键价位均显式开启', () => {
 	for (const m of MARKETS) {
 		expect(STOCK_SEARCH_CONFIG[m]).toBeDefined()
 		expect(PRICE_ALERT_SUPPORT[m]).toBeDefined()
@@ -198,6 +198,6 @@ it('能力表穷举所有市场, 港股点位提醒显式开启但关键价位�
 	expect(PRICE_ALERT_SUPPORT.CN.keyLevels).toBe(true)
 	expect(PRICE_ALERT_SUPPORT.HK.supported).toBe(true)
 	expect(PRICE_ALERT_SUPPORT.HK.hint).toBeNull()
-	expect(PRICE_ALERT_SUPPORT.HK.keyLevels).toBe(false)
+	expect(PRICE_ALERT_SUPPORT.HK.keyLevels).toBe(true)
 	expect(STOCK_SEARCH_CONFIG.HK.assetTypes).not.toContain('index')
 })

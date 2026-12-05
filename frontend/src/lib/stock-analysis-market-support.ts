@@ -29,7 +29,7 @@ export interface PriceAlertSupport {
 	readonly supported: boolean
 	/** 不支持时给用户的解释(null = 支持, 用按钮缺省 title)。 */
 	readonly hint: string | null
-	/** 关键价位推荐端点(`/api/stock-analysis/levels`)是否覆盖该市场(仅 A 股有)。 */
+	/** 关键价位推荐端点(`/api/stock-analysis/levels`)是否覆盖该市场(后端按 market 分派日K读取, 双市场均覆盖)。 */
 	readonly keyLevels: boolean
 }
 
@@ -40,5 +40,5 @@ export interface PriceAlertSupport {
  */
 export const PRICE_ALERT_SUPPORT: Record<Market, PriceAlertSupport> = {
 	CN: { supported: true, hint: null, keyLevels: true },
-	HK: { supported: true, hint: null, keyLevels: false },
+	HK: { supported: true, hint: null, keyLevels: true },
 }

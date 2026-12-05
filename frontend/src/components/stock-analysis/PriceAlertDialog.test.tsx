@@ -84,7 +84,7 @@ async function renderHk() {
   await act(async () => { await new Promise(resolve => setTimeout(resolve, 10)) })
 }
 
-it('港股: 不打 CN 关键价位端点, 标注快照延时, 保存为 price/symbols 规则', async () => {
+it('港股: 关键价位端点按标的市场查询, 标注快照延时, 保存为 price/symbols 规则', async () => {
   vi.spyOn(api, 'monitorRuleOptions').mockResolvedValue({
     types: [{ key: 'price', label: '价格' }, { key: 'date', label: '日期' }],
     scopes: [{ key: 'symbols', label: '指定标的' }],
@@ -92,8 +92,8 @@ it('港股: 不打 CN 关键价位端点, 标注快照延时, 保存为 price/sy
   } as unknown as Awaited<ReturnType<typeof api.monitorRuleOptions>>)
   const save = vi.spyOn(api, 'monitorRuleSave').mockResolvedValue({ ok: true, rule })
   await renderHk()
-  // 关键价位是 CN 专属端点, 港股弹窗不得调用; 现价来自 initialCurrentPrice。
-  expect(api.stockAnalysisLevels).not.toHaveBeenCalled()
+  // /levels 后端按 market 分派日K读取, 港股弹窗同样查询; 现价基准仍来自 initialCurrentPrice。
+  expect(api.stockAnalysisLevels).toHaveBeenCalledWith('00700.HK', 250)
   expect(api.monitorRuleOptions).toHaveBeenCalledWith('HK')
   expect(host.textContent).toContain('延时 15 分钟')
   expect(host.textContent).toContain('400')
