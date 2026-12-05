@@ -1,5 +1,5 @@
-import {useEffect, useMemo, useRef, useState} from 'react'
-import {uniqueBy, wrapNavIndex} from '@/lib/listNav'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { uniqueBy, wrapNavIndex } from '@/lib/listNav'
 
 /** 首↔尾循环的弱提示展示时长 */
 const WRAP_HINT_MS = 1500
@@ -39,13 +39,13 @@ export interface ListNav<T> {
  * 焦点在输入框/编辑器时方向键让位给光标, 不切项。
  */
 export function useListNav<T>({
-	                              items,
-	                              keyOf,
-	                              currentKey,
-	                              onNavigate,
-	                              blocked,
-	                              wrapHints,
-                              }: UseListNavOptions<T>): ListNav<T> {
+	items,
+	keyOf,
+	currentKey,
+	onNavigate,
+	blocked,
+	wrapHints,
+}: UseListNavOptions<T>): ListNav<T> {
 	const navItems = useMemo(() => uniqueBy(items, keyOf), [items, keyOf])
 	const navIdx = currentKey == null ? -1 : navItems.findIndex(n => keyOf(n) === currentKey)
 	const navTotal = navItems.length
@@ -107,5 +107,5 @@ export function useListNav<T>({
 		return () => document.removeEventListener('keydown', handler)
 	}, [])
 
-	return {navIdx, navTotal, navEnabled, go, wrapMsg, neighbors}
+	return { navIdx, navTotal, navEnabled, go, wrapMsg, neighbors }
 }

@@ -7,20 +7,42 @@ import { toast } from '@/components/Toast'
 import { type Market } from './market'
 import type { NavLayout } from './navLayout'
 import type { StockInfoBarLayout } from './stock-info-fields'
-import type { ChartIndicatorDefinition, ChartIndicatorLibrary, IndicatorEvaluation, IndicatorEvaluationRequest, IndicatorImportPreview, IndicatorLibraryResponse, IndicatorPackage } from './custom-chart-indicators'
-import type { EngineCalendarPreset, EngineInputCatalog, EngineJobPlan, EngineJobPreview, EngineJobRecord, EngineJobRequest, EngineResearchReport, EngineScheduleCalendar, EngineScheduleDelivery, EngineScheduleRecord, EngineScheduleRequest, EngineSnapshotSummary } from './engineJobTypes'
+import type {
+	ChartIndicatorDefinition,
+	ChartIndicatorLibrary,
+	IndicatorEvaluation,
+	IndicatorEvaluationRequest,
+	IndicatorImportPreview,
+	IndicatorLibraryResponse,
+	IndicatorPackage
+} from './custom-chart-indicators'
+import type {
+	EngineCalendarPreset,
+	EngineInputCatalog,
+	EngineJobPlan,
+	EngineJobPreview,
+	EngineJobRecord,
+	EngineJobRequest,
+	EngineResearchReport,
+	EngineScheduleCalendar,
+	EngineScheduleDelivery,
+	EngineScheduleRecord,
+	EngineScheduleRequest,
+	EngineSnapshotSummary
+} from './engineJobTypes'
 import type { EnginePriceChoice, EnginePriceVariant } from './engineJobTypes'
+
 export type { EngineJobPlan, EngineJobRecord, EngineJobRequest, EngineResearchReport } from './engineJobTypes'
 
 const BASE = ''
 
 type RequestOptions = RequestInit & {
-  responseType?: 'json' | 'blob' | 'response'
-  /** 为 true 时不弹错误 toast（由调用方自行汇总提示，如多图串行队列） */
-  quiet?: boolean
-  /** 请求超时毫秒数; null 关闭。默认 30s — 后端依赖 polars, 偶发挂起时无超时
-   *  会占满浏览器同源连接池, 拖垮整页所有请求 (表现为全部排队"已停止")。 */
-  timeoutMs?: number | null
+	responseType?: 'json' | 'blob' | 'response'
+	/** 为 true 时不弹错误 toast（由调用方自行汇总提示，如多图串行队列） */
+	quiet?: boolean
+	/** 请求超时毫秒数; null 关闭。默认 30s — 后端依赖 polars, 偶发挂起时无超时
+	 *  会占满浏览器同源连接池, 拖垮整页所有请求 (表现为全部排队"已停止")。 */
+	timeoutMs?: number | null
 }
 
 export class ApiError extends Error {
@@ -63,68 +85,72 @@ const COMPUTE_REQUEST_TIMEOUT_MS = 300_000
 const extPullTimeoutMs = (timeoutSeconds?: number) => (timeoutSeconds ?? 30) * 1000 + 10_000
 
 async function request<T>(path: string, init?: RequestOptions): Promise<T> {
-  const { quiet, responseType = 'json', timeoutMs = DEFAULT_REQUEST_TIMEOUT_MS, ...fetchInit } = init ?? {}
-  const isFormData = fetchInit.body instanceof FormData
-  const headers: Record<string, string> = {}
-  if (!isFormData) headers['Content-Type'] = 'application/json'
-  // 合并调用方传入的 headers (此前会被整体覆盖丢弃)
-  Object.assign(headers, fetchInit.headers as Record<string, string> | undefined)
-  // 同时支持调用方主动取消 (如切股 AbortSignal) 与默认防挂起超时:
-  // 只有超时触发时才弹超时提示，调用方主动取消原样抛出 AbortError 供 TanStack Query 静默取消。
-  const callerSignal = fetchInit.signal ?? undefined
-  const ctl = timeoutMs != null ? new AbortController() : undefined
-  const timeoutSeconds = Math.round((timeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS) / 1000)
-  let timedOut = false
-  let timer: number | undefined
-  const onCallerAbort = () => ctl?.abort(callerSignal?.reason)
-  if (ctl) {
-    if (callerSignal?.aborted) {
-      ctl.abort(callerSignal.reason)
-    } else {
-      callerSignal?.addEventListener('abort', onCallerAbort, { once: true })
-      timer = window.setTimeout(() => { timedOut = true; ctl.abort() }, timeoutMs!)
-    }
-  }
-  let res: Response
-  try {
-    res = await fetch(`${BASE}${path}`, {
-      ...fetchInit,
-      headers,
-      ...(ctl ? { signal: ctl.signal } : {}),
-    })
-  } catch (err) {
-    if (timedOut && err instanceof DOMException && err.name === 'AbortError') {
-      const msg = `请求超时（${timeoutSeconds}s）· ${path.split('?')[0]}`
-      if (!quiet) toast(msg, 'error')
-      throw new ApiError(msg, 0)
-    }
-    throw err
-  } finally {
-    if (timer !== undefined) window.clearTimeout(timer)
-    callerSignal?.removeEventListener('abort', onCallerAbort)
-  }
-  if (!res.ok) {
-    let detail = ''
-    try {
-      const j = JSON.parse(await res.text())
-      const raw = j.detail ?? j.message ?? ''
-      if (Array.isArray(raw)) {
-        // FastAPI 422 校验错误: [{type, loc, msg, input}, ...] → 取 msg 拼接
-        detail = raw.map((e: any) => e?.msg || String(e)).join('; ')
-      } else if (typeof raw === 'string') {
-        detail = raw
-      } else if (raw && typeof raw === 'object') {
-        detail = typeof raw.message === 'string' ? raw.message : JSON.stringify(raw)
-      }
-    } catch { /* ignore */ }
-    const msg = detail || `${res.status} ${res.statusText}`
-    // 401 (未登录/会话过期) 不弹 toast — 由全局认证拦截器统一跳登录页, 避免刷屏
-    if (res.status !== 401 && !quiet) toast(msg, 'error')
-    const retryAfter = Number(res.headers.get('Retry-After'))
-    throw new ApiError(msg, res.status, retryAfter > 0 && Number.isFinite(retryAfter) ? retryAfter * 1000 : undefined)
-  }
-  if (responseType === 'response') return res as T
-  return (responseType === 'blob' ? res.blob() : res.json()) as Promise<T>
+	const { quiet, responseType = 'json', timeoutMs = DEFAULT_REQUEST_TIMEOUT_MS, ...fetchInit } = init ?? {}
+	const isFormData = fetchInit.body instanceof FormData
+	const headers: Record<string, string> = {}
+	if (!isFormData) headers['Content-Type'] = 'application/json'
+	// 合并调用方传入的 headers (此前会被整体覆盖丢弃)
+	Object.assign(headers, fetchInit.headers as Record<string, string> | undefined)
+	// 同时支持调用方主动取消 (如切股 AbortSignal) 与默认防挂起超时:
+	// 只有超时触发时才弹超时提示，调用方主动取消原样抛出 AbortError 供 TanStack Query 静默取消。
+	const callerSignal = fetchInit.signal ?? undefined
+	const ctl = timeoutMs != null ? new AbortController() : undefined
+	const timeoutSeconds = Math.round((timeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS) / 1000)
+	let timedOut = false
+	let timer: number | undefined
+	const onCallerAbort = () => ctl?.abort(callerSignal?.reason)
+	if (ctl) {
+		if (callerSignal?.aborted) {
+			ctl.abort(callerSignal.reason)
+		} else {
+			callerSignal?.addEventListener('abort', onCallerAbort, { once: true })
+			timer = window.setTimeout(() => {
+				timedOut = true;
+				ctl.abort()
+			}, timeoutMs!)
+		}
+	}
+	let res: Response
+	try {
+		res = await fetch(`${BASE}${path}`, {
+			...fetchInit,
+			headers,
+			...(ctl ? { signal: ctl.signal } : {}),
+		})
+	} catch (err) {
+		if (timedOut && err instanceof DOMException && err.name === 'AbortError') {
+			const msg = `请求超时（${timeoutSeconds}s）· ${path.split('?')[0]}`
+			if (!quiet) toast(msg, 'error')
+			throw new ApiError(msg, 0)
+		}
+		throw err
+	} finally {
+		if (timer !== undefined) window.clearTimeout(timer)
+		callerSignal?.removeEventListener('abort', onCallerAbort)
+	}
+	if (!res.ok) {
+		let detail = ''
+		try {
+			const j = JSON.parse(await res.text())
+			const raw = j.detail ?? j.message ?? ''
+			if (Array.isArray(raw)) {
+				// FastAPI 422 校验错误: [{type, loc, msg, input}, ...] → 取 msg 拼接
+				detail = raw.map((e: any) => e?.msg || String(e)).join('; ')
+			} else if (typeof raw === 'string') {
+				detail = raw
+			} else if (raw && typeof raw === 'object') {
+				detail = typeof raw.message === 'string' ? raw.message : JSON.stringify(raw)
+			}
+		} catch { /* ignore */
+		}
+		const msg = detail || `${res.status} ${res.statusText}`
+		// 401 (未登录/会话过期) 不弹 toast — 由全局认证拦截器统一跳登录页, 避免刷屏
+		if (res.status !== 401 && !quiet) toast(msg, 'error')
+		const retryAfter = Number(res.headers.get('Retry-After'))
+		throw new ApiError(msg, res.status, retryAfter > 0 && Number.isFinite(retryAfter) ? retryAfter * 1000 : undefined)
+	}
+	if (responseType === 'response') return res as T
+	return (responseType === 'blob' ? res.blob() : res.json()) as Promise<T>
 }
 
 // ===== Capabilities =====
@@ -333,6 +359,7 @@ export interface HkDailyJobResult {
 	rows_written?: number
 	enriched_rows?: number
 	enriched_uncovered?: string[]
+
 	[key: string]: any
 }
 
@@ -340,6 +367,7 @@ export interface HkDailyJobResult {
 export interface HkEnrichedJobResult {
 	rows_written?: number
 	uncovered?: string[]
+
 	[key: string]: any
 }
 
@@ -1186,36 +1214,37 @@ export interface PriceLimitInfo {
 }
 
 export interface DailyBatchWindow {
-  asOf: string
-  latestOnly?: boolean
+	asOf: string
+	latestOnly?: boolean
 }
 
 export interface KlineRow {
-  symbol?: string
-  date: string
-  open: number
-  high: number
-  low: number
-  close: number
-  volume?: number
-  /** 图表异动判定使用未复权价格与引擎的当日判定价，不与复权 OHLC 混用。 */
-  raw_low?: number | null
-  raw_close?: number | null
-  limit_down_price?: number | null
-  signal_limit_up?: boolean | null
-  signal_limit_down?: boolean | null
-  signal_broken_limit_up?: boolean | null
-  signal_limit_down_recovery?: boolean | null
-  change_pct?: number
-  ma5?: number | null
-  ma20?: number | null
-  ma60?: number | null
-  macd_dif?: number | null
-  macd_dea?: number | null
-  macd_hist?: number | null
-  rsi_14?: number | null
-  vol_ratio_5d?: number | null
-  [key: string]: any
+	symbol?: string
+	date: string
+	open: number
+	high: number
+	low: number
+	close: number
+	volume?: number
+	/** 图表异动判定使用未复权价格与引擎的当日判定价，不与复权 OHLC 混用。 */
+	raw_low?: number | null
+	raw_close?: number | null
+	limit_down_price?: number | null
+	signal_limit_up?: boolean | null
+	signal_limit_down?: boolean | null
+	signal_broken_limit_up?: boolean | null
+	signal_limit_down_recovery?: boolean | null
+	change_pct?: number
+	ma5?: number | null
+	ma20?: number | null
+	ma60?: number | null
+	macd_dif?: number | null
+	macd_dea?: number | null
+	macd_hist?: number | null
+	rsi_14?: number | null
+	vol_ratio_5d?: number | null
+
+	[key: string]: any
 }
 
 export interface QuoteFreshness {
@@ -1574,11 +1603,11 @@ export interface OverviewMarket {
 	distribution: { label: string; side?: string; count: number; pct: number }[]
 	/** P1-19: 当日涨停股行业(二级)集中度 — top5 占比 + 四档标签; 行业映射为扩展数据当前快照口径 */
 	limit_industry?: {
-	  total: number
-	  mapped_total: number
-	  top5: { name: string; count: number; pct: number }[]
-	  top5_share: number | null
-	  label: string | null
+		total: number
+		mapped_total: number
+		top5: { name: string; count: number; pct: number }[]
+		top5_share: number | null
+		label: string | null
 	}
 	trend: {
 		above_ma5: number;
@@ -2074,32 +2103,32 @@ export type ScoringDirection = 'high' | 'low'
 // ===== Strategy Pool v2 (池成员 + 策略库分组/归档) =====
 
 export interface StrategyPoolGroup {
-  id: string
-  name: string
+	id: string
+	name: string
 }
 
 /** 策略库元数据 — 库级属性, 与是否在池中无关 */
 export interface StrategyLibraryMeta {
-  /** 自定义分组; null = 未分组 (「自定义/AI/叠加」是来源分类, 不在此) */
-  group: string | null
-  /** 已归档 (可逆): 策略库与选择器隐藏, 同时移出池 */
-  archived: boolean
-  archived_at: string | null
-  /** 加入时间 (策略保存/首次被引擎看到时登记; 排序依据) */
-  added_at: string | null
+	/** 自定义分组; null = 未分组 (「自定义/AI/叠加」是来源分类, 不在此) */
+	group: string | null
+	/** 已归档 (可逆): 策略库与选择器隐藏, 同时移出池 */
+	archived: boolean
+	archived_at: string | null
+	/** 加入时间 (策略保存/首次被引擎看到时登记; 排序依据) */
+	added_at: string | null
 }
 
 export interface StrategyLibraryInfo extends StrategyLibraryMeta {
-  group_name: string | null
+	group_name: string | null
 }
 
 export interface StrategyPoolSnapshot {
-  /** 旧服务/测试快照允许缺失; 新服务用它丢弃晚到的旧响应。 */
-  revision?: number
-  groups: StrategyPoolGroup[]
-  /** 参与扫描的策略 ID 有序列表 (纯顺序, 不带属性) */
-  pool: string[]
-  meta: Record<string, StrategyLibraryMeta>
+	/** 旧服务/测试快照允许缺失; 新服务用它丢弃晚到的旧响应。 */
+	revision?: number
+	groups: StrategyPoolGroup[]
+	/** 参与扫描的策略 ID 有序列表 (纯顺序, 不带属性) */
+	pool: string[]
+	meta: Record<string, StrategyLibraryMeta>
 }
 
 export interface StrategyBuildResult {
@@ -3623,23 +3652,43 @@ export interface EngineReleasePreview {
 		provides: { id: string; kind: string; api_version: number; feature_id?: string | null }[]
 		requires: { target_tags: string[]; engine_version: string }
 	}
-	kid: string; digest: string; revision: string; errors: string[]; state: 'inspected' | 'staged'
+	kid: string;
+	digest: string;
+	revision: string;
+	errors: string[];
+	state: 'inspected' | 'staged'
 }
 
 export interface EngineReleaseCandidate {
-	id: string; version: string; digest: string; kid: string; state: 'staged' | 'active' | 'previous'
-	generation?: number; rollback_digest?: string | null
+	id: string;
+	version: string;
+	digest: string;
+	kid: string;
+	state: 'staged' | 'active' | 'previous'
+	generation?: number;
+	rollback_digest?: string | null
 	provider_ids?: string[]
 	license_kind?: 'commercial' | 'community'
 }
 
-export interface ProUninstallRequest { generation: number; digests: string[] }
+export interface ProUninstallRequest {
+	generation: number;
+	digests: string[]
+}
 
-export interface EngineIdentity { public_key: string; sha256: string; storage: 'system_vault' | 'private_file' }
+export interface EngineIdentity {
+	public_key: string;
+	sha256: string;
+	storage: 'system_vault' | 'private_file'
+}
+
 export interface EngineLease {
-	extension_id: string; revision: number
-	summary: { license_policy: 'subscription' | 'perpetual_version'; lease_expires_at: string; updates_until: string;
-		usage_until: string | null; generation: number; revocation_epoch: number }
+	extension_id: string;
+	revision: number
+	summary: {
+		license_policy: 'subscription' | 'perpetual_version'; lease_expires_at: string; updates_until: string;
+		usage_until: string | null; generation: number; revocation_epoch: number
+	}
 }
 
 export interface ManagedExtensionPackage {
@@ -3665,7 +3714,10 @@ export type ImportCenterPreview =
 	| { kind: 'source'; preview: SourcePackagePreview }
 	| { kind: 'extension'; preview: ExtensionPackagePreview }
 	| { kind: 'engine'; preview: EngineReleasePreview }
-	| { kind: 'page'; preview: { filename: string; size: number; digest: string; source: boolean; suggested_id: string } }
+	| {
+		kind: 'page';
+		preview: { filename: string; size: number; digest: string; source: boolean; suggested_id: string }
+	}
 
 export interface PluginDataSourceItem {
 	can_test?: boolean
@@ -3795,13 +3847,13 @@ export interface DataSourceTestResult {
 
 /** 插件 Key 保存结果 (先探后存: 无效 Key 返回 ok=false 且不落盘) */
 export interface PluginKeyResult {
-  ok: boolean
-  reason?: string
-  error?: string
-  probe_message?: string | null
-  api_key_masked?: string
-  plugin_available?: boolean
-  plugin?: PluginDataSourceItem | null
+	ok: boolean
+	reason?: string
+	error?: string
+	probe_message?: string | null
+	api_key_masked?: string
+	plugin_available?: boolean
+	plugin?: PluginDataSourceItem | null
 }
 
 export interface DatasetConfig {
@@ -3811,7 +3863,7 @@ export interface DatasetConfig {
 	rpm?: number | null
 	response_path: string
 	research_profile?: 'cn.equity.regular.raw.lot100.v1' | 'cn.equity.ex-factor.events.v1'
-		| 'cn.equity.regular.1m.raw.lot100.start.v1' | 'cn.equity.regular.1m.raw.lot100.end.v1' | null
+	| 'cn.equity.regular.1m.raw.lot100.start.v1' | 'cn.equity.regular.1m.raw.lot100.end.v1' | null
 	field_map: Record<string, string>
 	transforms?: Record<string, string>
 	symbols_param?: string
@@ -4507,10 +4559,10 @@ export interface StockProfileResponse<T = StockProfileRow> {
 
 // ===== API surface =====
 function listQuoteParams(extColumns?: string, includeEvents = false): string {
-  const params = new URLSearchParams()
-  if (extColumns) params.set('ext_columns', extColumns)
-  if (includeEvents) params.set('include_events', 'true')
-  return params.size ? `?${params}` : ''
+	const params = new URLSearchParams()
+	if (extColumns) params.set('ext_columns', extColumns)
+	if (includeEvents) params.set('include_events', 'true')
+	return params.size ? `?${params}` : ''
 }
 
 export const api = {
@@ -4528,7 +4580,10 @@ export const api = {
 	engineInputs: () => request<EngineInputCatalog>('/api/engine-jobs/inputs', { quiet: true }),
 	enginePriceViews: () => request<EnginePriceChoice[]>('/api/engine-jobs/price-views', { quiet: true }),
 	saveEnginePriceVariant: (body: EnginePriceVariant) =>
-		request<{ input: EngineInputCatalog['runs'][number]; snapshot: string }>('/api/engine-jobs/inputs/price-variants', {
+		request<{
+			input: EngineInputCatalog['runs'][number];
+			snapshot: string
+		}>('/api/engine-jobs/inputs/price-variants', {
 			method: 'POST', body: JSON.stringify(body), quiet: true, timeoutMs: COMPUTE_REQUEST_TIMEOUT_MS,
 		}),
 	previewEngineJob: (body: EngineJobRequest) => request<EngineJobPreview>('/api/engine-jobs/preview', {
@@ -4536,25 +4591,37 @@ export const api = {
 	}),
 	engineJobs: (limit = 50) => request<{ items: EngineJobRecord[] }>(`/api/engine-jobs?limit=${limit}`, { quiet: true }),
 	engineScheduleSchema: () => request<Record<string, unknown>>('/api/engine-jobs/schedules/schema', { quiet: true }),
-	engineSchedules: (limit = 50) => request<{ items: EngineScheduleRecord[] }>(`/api/engine-jobs/schedules?limit=${limit}`, { quiet: true }),
+	engineSchedules: (limit = 50) => request<{
+		items: EngineScheduleRecord[]
+	}>(`/api/engine-jobs/schedules?limit=${limit}`, { quiet: true }),
 	engineSchedule: (id: string) => request<EngineScheduleRecord>(`/api/engine-jobs/schedules/${encodeURIComponent(id)}`, { quiet: true }),
 	engineScheduleCalendar: (id: string) => request<EngineScheduleCalendar>(`/api/engine-jobs/schedules/${encodeURIComponent(id)}/calendar`, { quiet: true }),
-	engineCalendarPresets: () => request<{ items: EngineCalendarPreset[] }>('/api/engine-jobs/schedules/calendar-presets', { quiet: true }),
+	engineCalendarPresets: () => request<{
+		items: EngineCalendarPreset[]
+	}>('/api/engine-jobs/schedules/calendar-presets', { quiet: true }),
 	createEngineSchedule: (body: EngineScheduleRequest) => request<EngineScheduleRecord>('/api/engine-jobs/schedules', {
 		method: 'POST', body: JSON.stringify(body), quiet: true,
 	}),
 	setEngineScheduleEnabled: (id: string, enabled: boolean) => request<EngineScheduleRecord>(`/api/engine-jobs/schedules/${encodeURIComponent(id)}/enabled`, {
 		method: 'POST', body: JSON.stringify({ enabled }), quiet: true,
 	}),
-	engineScheduleDeliveries: (id: string, limit = 50) => request<{ items: EngineScheduleDelivery[] }>(`/api/engine-jobs/schedules/${encodeURIComponent(id)}/deliveries?limit=${limit}`, { quiet: true }),
+	engineScheduleDeliveries: (id: string, limit = 50) => request<{
+		items: EngineScheduleDelivery[]
+	}>(`/api/engine-jobs/schedules/${encodeURIComponent(id)}/deliveries?limit=${limit}`, { quiet: true }),
 	engineJob: (id: string) => request<EngineJobRecord>(`/api/engine-jobs/${encodeURIComponent(id)}`, { quiet: true }),
 	engineJobPlan: (id: string) => request<EngineJobPlan>(`/api/engine-jobs/${encodeURIComponent(id)}/plan`, { quiet: true }),
 	submitEngineJob: (body: EngineJobRequest, expectedPlanId?: string) => request<EngineJobRecord>(
 		`/api/engine-jobs${expectedPlanId ? `?expected_plan_id=${encodeURIComponent(expectedPlanId)}` : ''}`, {
 		method: 'POST', body: JSON.stringify(body), quiet: true,
 	}),
-	cancelEngineJob: (id: string) => request<EngineJobRecord>(`/api/engine-jobs/${encodeURIComponent(id)}/cancel`, { method: 'POST', quiet: true }),
-	retryEngineJob: (id: string) => request<EngineJobRecord>(`/api/engine-jobs/${encodeURIComponent(id)}/retry`, { method: 'POST', quiet: true }),
+	cancelEngineJob: (id: string) => request<EngineJobRecord>(`/api/engine-jobs/${encodeURIComponent(id)}/cancel`, {
+		method: 'POST',
+		quiet: true
+	}),
+	retryEngineJob: (id: string) => request<EngineJobRecord>(`/api/engine-jobs/${encodeURIComponent(id)}/retry`, {
+		method: 'POST',
+		quiet: true
+	}),
 	engineJobReport: (id: string, nodeId: string) => request<EngineResearchReport>(
 		`/api/engine-jobs/${encodeURIComponent(id)}/reports/${encodeURIComponent(nodeId)}`,
 		{ quiet: true },
@@ -4765,7 +4832,11 @@ export const api = {
 		),
 	chartIndicatorLibrary: () => request<IndicatorLibraryResponse>('/api/chart-indicators/library', { quiet: true }),
 	compileChartIndicator: (definition: ChartIndicatorDefinition, signal?: AbortSignal) =>
-		request<{ valid: boolean; warmup: number; dependencies: string[] }>('/api/chart-indicators/compile', { method: 'POST', body: JSON.stringify(definition), signal, quiet: true }),
+		request<{
+			valid: boolean;
+			warmup: number;
+			dependencies: string[]
+		}>('/api/chart-indicators/compile', { method: 'POST', body: JSON.stringify(definition), signal, quiet: true }),
 	exportChartIndicators: (ids: string[], revision: string) => request<Blob>('/api/chart-indicators/export', {
 		method: 'POST', body: JSON.stringify({ ids, revision }), responseType: 'blob', quiet: true,
 	}),
@@ -4774,7 +4845,11 @@ export const api = {
 			method: 'POST', body: JSON.stringify({ package: packageData, selected, overwrite, revision }), quiet: true,
 		}),
 	saveChartIndicatorLibrary: (library: ChartIndicatorLibrary, revision: string) =>
-		request<IndicatorLibraryResponse>('/api/chart-indicators/library', { method: 'PUT', body: JSON.stringify({ library, revision }), quiet: true }),
+		request<IndicatorLibraryResponse>('/api/chart-indicators/library', {
+			method: 'PUT',
+			body: JSON.stringify({ library, revision }),
+			quiet: true
+		}),
 	evaluateChartIndicators: async (body: IndicatorEvaluationRequest, signal?: AbortSignal) => {
 		const controller = new AbortController()
 		const cancel = () => controller.abort()
@@ -4803,7 +4878,10 @@ export const api = {
 	},
 	extensionPackages: () => request<ManagedExtensionPackage[]>('/api/extension-packages'),
 	engineReleaseCandidates: () => request<EngineReleaseCandidate[]>('/api/engine-extension-packages', { quiet: true }),
-	engineLicenses: () => request<{ identity: EngineIdentity | null; leases: EngineLease[] }>('/api/engine-licenses', { quiet: true }),
+	engineLicenses: () => request<{
+		identity: EngineIdentity | null;
+		leases: EngineLease[]
+	}>('/api/engine-licenses', { quiet: true }),
 	createEngineIdentity: () => request<EngineIdentity>('/api/engine-licenses/identity', { method: 'POST', quiet: true }),
 	importEngineLicense: (digest: string, file: File, revision: number) => {
 		const body = new FormData()
@@ -4825,7 +4903,11 @@ export const api = {
 		body.append('file', file)
 		body.append('digest', digest)
 		body.append('revision', revision)
-		return request<EngineReleasePreview>('/api/engine-extension-packages/stage', { method: 'POST', body, quiet: true })
+		return request<EngineReleasePreview>('/api/engine-extension-packages/stage', {
+			method: 'POST',
+			body,
+			quiet: true
+		})
 	},
 	installExtensionPackage: (file: File, digest: string, revision: string) => {
 		const body = new FormData()
@@ -5248,7 +5330,7 @@ export const api = {
 	 * 窗口缺省为「今天−90 天 ~ 今天」; 后端硬闸跨度 ≤ 1825 天(超出返回 400),
 	 * 因为上游 3 行/交易日, 再宽会让一次请求拖到数秒并占满令牌桶。
 	 */
-	hkConnectFlow: (opts?: {start?: string; end?: string}) => {
+	hkConnectFlow: (opts?: { start?: string; end?: string }) => {
 		const q = new URLSearchParams()
 		if (opts?.start) q.set('start', opts.start)
 		if (opts?.end) q.set('end', opts.end)
@@ -5539,7 +5621,11 @@ export const api = {
 			body: JSON.stringify({ nav_order }),
 		}),
 	saveNavLayout: (nav_layout: NavLayout | null, nav_hidden: string[]) =>
-		request<{ nav_layout: NavLayout | null; nav_order: string[]; nav_hidden: string[] }>('/api/settings/preferences/nav-layout', {
+		request<{
+			nav_layout: NavLayout | null;
+			nav_order: string[];
+			nav_hidden: string[]
+		}>('/api/settings/preferences/nav-layout', {
 			method: 'PUT', body: JSON.stringify({ nav_layout, nav_hidden }),
 		}),
 	saveNavHidden: (nav_hidden: string[]) =>
@@ -5631,7 +5717,10 @@ export const api = {
 	redetectCapabilities: () =>
 		request<CapabilitiesResponse>('/api/capabilities/redetect', { method: 'POST' }),
 
-	klineDaily: (symbol: string, days = 120, dateRange?: { start: string; end: string }, extColumns?: string, signal?: AbortSignal) =>
+	klineDaily: (symbol: string, days = 120, dateRange?: {
+		start: string;
+		end: string
+	}, extColumns?: string, signal?: AbortSignal) =>
 		request<KlineDailyResponse>(
 			(dateRange
 				? `/api/kline/daily?symbol=${encodeURIComponent(symbol)}&start_date=${dateRange.start}&end_date=${dateRange.end}`
@@ -5646,8 +5735,10 @@ export const api = {
 	klineDailyBatch: (symbols: string[], days = 12, includeEvents = false, window?: DailyBatchWindow) =>
 		request<{ data: Record<string, KlineRow[]> }>('/api/kline/daily-batch', {
 			method: 'POST',
-			body: JSON.stringify({ symbols, days, as_of: window?.asOf, ...(includeEvents && { include_events: true }),
-				...(window?.latestOnly && { latest_only: true }) }),
+			body: JSON.stringify({
+				symbols, days, as_of: window?.asOf, ...(includeEvents && { include_events: true }),
+				...(window?.latestOnly && { latest_only: true })
+			}),
 		}),
 	klineMinuteBatch: (symbols: string[], date?: string, preferLocal?: boolean, since?: string) =>
 		request<{
@@ -6829,16 +6920,24 @@ export const api = {
 		),
 
 	extDataPullConfig: (id: string, body: {
-		url: string; collector?: string | null; collector_params?: Record<string, unknown> | null; method?: string; headers?: Record<string, string>; body?: string;
-		response_path?: string; field_map?: Record<string, string>;
-		schedule_minutes?: number; enabled?: boolean;
+		url: string;
+		collector?: string | null;
+		collector_params?: Record<string, unknown> | null;
+		method?: string;
+		headers?: Record<string, string>;
+		body?: string;
+		response_path?: string;
+		field_map?: Record<string, string>;
+		schedule_minutes?: number;
+		enabled?: boolean;
 		/** 间隔秒数 (10~2592000): 配置后优先于 schedule_minutes; null=沿用分钟值 */
 		schedule_seconds?: number | null;
 		schedule_time?: string | null;
 		schedule_period?: 'daily' | 'weekly' | 'monthly' | null;
 		schedule_day?: number | null;
 		schedule_trading_only?: boolean;
-		time_window_start?: string | null; time_window_end?: string | null;
+		time_window_start?: string | null;
+		time_window_end?: string | null;
 		date_param?: string | null;
 		time_field?: string | null;
 		since_param?: string | null;
@@ -7594,7 +7693,10 @@ export const api = {
 
 	/** 归档/恢复信号 (可逆): 只改标记位, 不影响编译注入 */
 	customSignalArchive: (id: string, archived: boolean) =>
-		request<{ ok: boolean; signal: CustomSignal }>(`/api/custom-signals/${encodeURIComponent(id)}/${archived ? 'archive' : 'unarchive'}`, { method: 'POST' }),
+		request<{
+			ok: boolean;
+			signal: CustomSignal
+		}>(`/api/custom-signals/${encodeURIComponent(id)}/${archived ? 'archive' : 'unarchive'}`, { method: 'POST' }),
 
 	customSignalsAiGenerate: (description: string) =>
 		request<CustomSignalAIGenerateResult>('/api/custom-signals/ai/generate', {
