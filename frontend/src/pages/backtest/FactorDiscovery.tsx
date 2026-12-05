@@ -5,6 +5,7 @@ import {
 	ArrowDown,
 	ArrowUp,
 	BookmarkPlus,
+	BrainCircuit,
 	ChevronsUpDown,
 	Clock,
 	Dna,
@@ -31,6 +32,7 @@ import { selectableDefinitions, definitionOptionLabel } from '@/lib/definitionOp
 import { FactorBacktest } from './FactorBacktest'
 import { MiningWorkbench } from './MiningWorkbench'
 import { EvolutionWorkbench } from './EvolutionWorkbench'
+import { MLTrainWorkbench } from './MLTrainWorkbench'
 import { AutoMiningDialog } from './AutoMiningDialog'
 import { AddFactorSignalDialog } from './AddFactorSignalDialog'
 import { factorBatchCandidate } from './researchCandidates'
@@ -44,7 +46,7 @@ const monthsAgo = (months: number) => {
 const TODAY = formatDate(new Date())
 const INPUT_CLS = 'w-full rounded-input border border-border bg-surface px-2.5 py-1.5 text-xs focus:border-accent focus:outline-none'
 
-type View = 'batch' | 'single' | 'mining' | 'evolution'
+type View = 'batch' | 'single' | 'mining' | 'evolution' | 'mltrain'
 type SortKey = 'ic' | 'ir' | 'return' | 't_nw' | 'win_rate' | 'drawdown'
 type Verdict = 'valid' | 'edge' | 'invalid' | 'error'
 
@@ -1075,6 +1077,7 @@ export function FactorDiscovery({ focusFactor, initialView = 'batch' }: {
 						['batch', '批量筛选', ListFilter],
 						['mining', '挖掘工作台', Pickaxe],
 						['evolution', '公式进化', Dna],
+						['mltrain', 'ML 训练', BrainCircuit],
 					] as const).map(([value, label, Icon]) => (
 						<button
 							key={value}
@@ -1090,7 +1093,7 @@ export function FactorDiscovery({ focusFactor, initialView = 'batch' }: {
 						</button>
 					))}
 				</div>
-				{view !== 'mining' && view !== 'evolution' && (
+				{view !== 'mining' && view !== 'evolution' && view !== 'mltrain' && (
 					<button
 						type="button"
 						onClick={() => setAutoOpen(true)}
@@ -1136,6 +1139,11 @@ export function FactorDiscovery({ focusFactor, initialView = 'batch' }: {
 				{view === 'evolution' && (
 					<div className="h-full min-h-0 xl:overflow-y-auto">
 						<EvolutionWorkbench />
+					</div>
+				)}
+				{view === 'mltrain' && (
+					<div className="h-full min-h-0 xl:overflow-y-auto">
+						<MLTrainWorkbench />
 					</div>
 				)}
 			</div>

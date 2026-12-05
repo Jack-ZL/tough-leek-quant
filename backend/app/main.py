@@ -38,6 +38,7 @@ from app.api import (
     lots,
     market_recap,
     mining,
+    ml_train,
     monitor_rules,
     overview,
     pages_admin,
@@ -216,6 +217,21 @@ async def _application_lifespan(app: FastAPI):
     if recovered_evolution_runs:
         logger.warning(
             "recovered %d interrupted evolution runs", recovered_evolution_runs
+        )
+    # ML 模型工场 (P1): 同样复用挖掘任务编排, 独立 namespace;
+    # 与挖掘/守护/进化共用 heavy 槽, 全市场面板任务全局串行。
+    with startup_phase(logger, "ml train manager initialization"):
+        ml_train_manager = MiningJobManager(
+            store.data_dir,
+            kind="ml_train",
+            store=MiningRunStore(store.data_dir, namespace="ml_train"),
+        )
+    with startup_phase(logger, "ml train run recovery"):
+        recovered_ml_train_runs = ml_train_manager.recover_interrupted()
+    app.state.ml_train_manager = ml_train_manager
+    if recovered_ml_train_runs:
+        logger.warning(
+            "recovered %d interrupted ml_train runs", recovered_ml_train_runs
         )
     # 在接受回测请求前固定 managed generation，避免首批并发 worker 各自创建版本。
     if settings.backtest_matrix_disk_cache_enabled:
@@ -573,6 +589,9 @@ async def _application_lifespan(app: FastAPI):
         emanager = getattr(app.state, "evolution_manager", None)
         if emanager:
             emanager.shutdown()
+        mlmanager = getattr(app.state, "ml_train_manager", None)
+        if mlmanager:
+            mlmanager.shutdown()
         if app.state.scheduler:
             app.state.scheduler.shutdown(wait=False)
         ps = getattr(app.state, "pull_scheduler", None)
@@ -807,6 +826,7 @@ app.include_router(definitions.router)
 app.include_router(mining.router)
 app.include_router(guardian.router)
 app.include_router(factor_evolution.router)  # P2-22a: GP 公式进化(幸存者发布为 uf_evo_* 草稿因子)
+app.include_router(ml_train.router)  # P1: ML 模型工场 (LightGBM 基线训练 + purged CV + holdout 裁决)
 app.include_router(lab.router)
 app.include_router(intraday.router)
 app.include_router(indices.router)

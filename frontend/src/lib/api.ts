@@ -3283,6 +3283,117 @@ export interface EvolutionRun {
 	result?: EvolutionResult | null
 }
 
+// ===== ML train (P1: LightGBM 因子组合初筛) =====
+export interface MlTrainStartPayload {
+	factor_names: string[]
+	asset_type?: 'stock' | 'etf'
+	symbols?: string[]
+	start?: string
+	end?: string
+	horizon?: number
+	train_bars?: number
+	test_bars?: number
+	max_symbols?: number
+	seed?: number
+	force?: boolean
+}
+
+export interface MlTrainPanelInfo {
+	n_symbols: number
+	universe_total: number
+	n_days: number
+	n_train_days: number
+	n_holdout_days: number
+	train_start: string
+	train_end: string
+	holdout_start: string
+	holdout_end: string
+}
+
+export interface MlTrainFold {
+	fold: number
+	train_start: string
+	train_end: string
+	test_start: string
+	test_end: string
+	n_train_rows: number
+	n_test_rows: number
+	ic_mean: number | null
+	ic_std: number | null
+	ir: number | null
+	n_days: number
+	degenerate?: boolean
+}
+
+export interface MlTrainCvInfo {
+	n_folds: number
+	train_bars: number
+	test_bars: number
+	ic_mean: number | null
+	folds: MlTrainFold[]
+}
+
+export interface MlTrainHoldoutStats {
+	ic_mean: number | null
+	ic_std: number | null
+	ir: number | null
+	n_days: number
+	n_rows: number
+	coverage: number | null
+	newey_west_t: number | null
+	newey_west_p: number | null
+}
+
+export interface MlTrainFeatureImportance {
+	factor: string
+	gain_share: number
+}
+
+export interface MlTrainModelInfo {
+	num_trees: number
+	feature_names: string[]
+	path: string
+}
+
+export interface MlTrainResult {
+	status: string
+	algorithm_version: string
+	run_id: string
+	request: Record<string, unknown>
+	panel: MlTrainPanelInfo
+	cv: MlTrainCvInfo
+	holdout: MlTrainHoldoutStats
+	feature_importance: MlTrainFeatureImportance[]
+	model: MlTrainModelInfo
+	elapsed_ms: number
+}
+
+export interface MlTrainRunProgress {
+	phase?: string
+	label?: string
+	done?: number
+	total?: number
+}
+
+// 列表投影 (compact): 成功带 panel/cv/holdout; 详情 (full) 带 result。
+// status 与挖掘/进化同一套取值, 复用 EvolutionRunStatus。
+export interface MlTrainRun {
+	run_id: string
+	status: EvolutionRunStatus
+	request: Record<string, unknown>
+	created_at: string | null
+	updated_at: string | null
+	started_at: string | null
+	finished_at: string | null
+	error: string | null
+	progress?: MlTrainRunProgress | null
+	panel?: MlTrainPanelInfo | null
+	cv?: { n_folds: number; ic_mean: number | null } | null
+	holdout?: MlTrainHoldoutStats | null
+	elapsed_ms?: number | null
+	result?: MlTrainResult | null
+}
+
 export type ResearchCandidateKind = 'factor' | 'strategy'
 export type ResearchCandidateStatus = 'pending' | 'validated' | 'rejected'
 
@@ -6429,6 +6540,24 @@ export const api = {
 			`/api/evolution/runs/${encodeURIComponent(runId)}/survivors/${index}/publish`,
 			{ method: 'POST', body: JSON.stringify(payload) },
 		),
+
+	// ===== ML train (P1) =====
+	mlTrainRuns: (limit = 30) =>
+		request<{ items: MlTrainRun[] }>(`/api/ml/runs?limit=${limit}`),
+
+	mlTrainRun: (runId: string) =>
+		request<MlTrainRun>(`/api/ml/runs/${encodeURIComponent(runId)}`),
+
+	mlTrainStart: (payload: MlTrainStartPayload) =>
+		request<MlTrainRun>('/api/ml/runs', {
+			method: 'POST',
+			body: JSON.stringify(payload),
+		}),
+
+	mlTrainCancel: (runId: string) =>
+		request<MlTrainRun>(`/api/ml/runs/${encodeURIComponent(runId)}/cancel`, {
+			method: 'POST',
+		}),
 
 	researchCandidates: () =>
 		request<{ items: ResearchCandidate[] }>('/api/backtest/candidates'),

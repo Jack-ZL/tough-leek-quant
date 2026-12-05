@@ -50,6 +50,8 @@ dependencies = [
     "Pillow>=10.0",
     # 钉钉智能机器人 Stream 模式官方 SDK (长连接通道, 与群推送 Webhook 并列)
     "dingtalk-stream>=0.10.0",
+    # ML 模型工场: 截面排序 GBDT 基线 (macOS wheel 需要 brew install libomp)
+    "lightgbm>=4.5,<5",
 ]
 
 [project.optional-dependencies]

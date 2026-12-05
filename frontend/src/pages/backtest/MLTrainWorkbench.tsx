@@ -1,0 +1,482 @@
+import { useEffect, useMemo, useState } from 'react'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import {
+	AlertTriangle,
+	BrainCircuit,
+	CheckCircle2,
+	Clock3,
+	LoaderCircle,
+	Play,
+	RefreshCw,
+	Search,
+	Square,
+} from 'lucide-react'
+import { EmptyState } from '@/components/EmptyState'
+import { toast } from '@/components/Toast'
+import {
+	api,
+	type FactorColumn,
+	type MlTrainRun,
+	type MlTrainStartPayload,
+} from '@/lib/api'
+import { QK } from '@/lib/queryKeys'
+import { selectableDefinitions, definitionOptionLabel } from '@/lib/definitionOptions'
+
+const INPUT = 'h-8 w-full rounded-input border border-border bg-surface px-2 text-xs text-foreground outline-none transition-colors focus:border-accent'
+const LABEL = 'mb-1 block text-[10px] font-medium text-secondary'
+const SUCCESS = new Set(['succeeded'])
+const ACTIVE = new Set(['queued', 'running', 'cancelling'])
+
+interface Draft {
+	assetType: 'stock' | 'etf'
+	factors: string[]
+	horizon: number
+	trainBars: number
+	testBars: number
+	maxSymbols: number
+	start: string
+	end: string
+	seed: string
+	force: boolean
+}
+
+const DEFAULT_DRAFT: Draft = {
+	assetType: 'stock',
+	factors: [],
+	horizon: 5,
+	trainBars: 120,
+	testBars: 20,
+	maxSymbols: 600,
+	start: '',
+	end: '',
+	seed: '',
+	force: false,
+}
+
+const DRAFT_KEY = 'ml_train_workbench_draft_v1'
+
+function loadDraft(): Draft {
+	try {
+		const raw = localStorage.getItem(DRAFT_KEY)
+		if (raw) return { ...DEFAULT_DRAFT, ...(JSON.parse(raw) as Partial<Draft>) }
+	} catch { /* ignore */ }
+	return DEFAULT_DRAFT
+}
+
+function formatNumber(value: number | null | undefined, digits = 2) {
+	if (value == null || !Number.isFinite(value)) return '—'
+	return value.toFixed(digits)
+}
+
+function formatPct(value: number | null | undefined, digits = 1) {
+	if (value == null || !Number.isFinite(value)) return '—'
+	return `${(value * 100).toFixed(digits)}%`
+}
+
+function statusLabel(status?: string) {
+	switch (status) {
+		case 'queued': return '排队中'
+		case 'running': return '运行中'
+		case 'cancelling': return '取消中'
+		case 'cancelled': return '已取消'
+		case 'succeeded': return '已完成'
+		case 'failed': return '失败'
+		default: return status || '—'
+	}
+}
+
+function StatusIcon({ status }: { status?: string }) {
+	if (status && ACTIVE.has(status)) return <LoaderCircle className="h-3.5 w-3.5 shrink-0 animate-spin text-accent" />
+	if (status && SUCCESS.has(status)) return <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-success" />
+	if (status === 'failed') return <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-danger" />
+	return <Clock3 className="h-3.5 w-3.5 shrink-0 text-muted" />
+}
+
+export function MLTrainWorkbench() {
+	const queryClient = useQueryClient()
+	const [draft, setDraft] = useState<Draft>(loadDraft)
+	const [selectedRunId, setSelectedRunId] = useState<string | null>(null)
+	const [factorQuery, setFactorQuery] = useState('')
+
+	useEffect(() => {
+		localStorage.setItem(DRAFT_KEY, JSON.stringify(draft))
+	}, [draft])
+
+	// 因子清单与批量筛选同源 (注册表), 归档因子仅在已选时保留可见
+	const columns = useQuery({
+		queryKey: QK.factorColumns,
+		queryFn: api.factorColumns,
+	})
+	const factorGroups = useMemo(() => {
+		const query = factorQuery.trim().toLowerCase()
+		const groups: Record<string, FactorColumn[]> = {}
+		for (const column of selectableDefinitions(columns.data?.columns ?? [], draft.factors)) {
+			if (query && !`${column.id} ${column.label} ${column.desc}`.toLowerCase().includes(query)) continue
+			;(groups[column.group] ??= []).push(column)
+		}
+		return groups
+	}, [columns.data, factorQuery, draft.factors])
+
+	const toggleFactor = (factorName: string) => {
+		setDraft(current => ({
+			...current,
+			factors: current.factors.includes(factorName)
+				? current.factors.filter(name => name !== factorName)
+				: [...current.factors, factorName],
+		}))
+	}
+
+	const runsQuery = useQuery({
+		queryKey: QK.mlTrainRuns,
+		queryFn: () => api.mlTrainRuns(30),
+		refetchInterval: query => {
+			const items = query.state.data?.items ?? []
+			return items.some(run => ACTIVE.has(run.status)) ? 4000 : false
+		},
+	})
+
+	// 默认选中最近一个 run
+	useEffect(() => {
+		if (!selectedRunId && runsQuery.data?.items.length) {
+			setSelectedRunId(runsQuery.data.items[0].run_id)
+		}
+	}, [runsQuery.data, selectedRunId])
+
+	const selectedInList = useMemo(
+		() => runsQuery.data?.items.find(run => run.run_id === selectedRunId) ?? null,
+		[runsQuery.data, selectedRunId],
+	)
+	const selectedActive = !!selectedInList && ACTIVE.has(selectedInList.status)
+
+	const runQuery = useQuery({
+		queryKey: QK.mlTrainRun(selectedRunId ?? ''),
+		queryFn: () => api.mlTrainRun(selectedRunId!),
+		enabled: !!selectedRunId,
+		refetchInterval: selectedActive ? 4000 : false,
+	})
+
+	const run: MlTrainRun | null = runQuery.data ?? selectedInList
+
+	const start = useMutation({
+		mutationFn: (payload: MlTrainStartPayload) => api.mlTrainStart(payload),
+		onSuccess: created => {
+			queryClient.invalidateQueries({ queryKey: QK.mlTrainRuns })
+			setSelectedRunId(created.run_id)
+			toast('训练任务已启动', 'success')
+		},
+		onError: error => toast(`启动失败 · ${String((error as Error).message || error)}`, 'error'),
+	})
+
+	const cancel = useMutation({
+		mutationFn: (runId: string) => api.mlTrainCancel(runId),
+		onSuccess: () => {
+			queryClient.invalidateQueries({ queryKey: QK.mlTrainRuns })
+			if (selectedRunId) queryClient.invalidateQueries({ queryKey: QK.mlTrainRun(selectedRunId) })
+			toast('已请求取消', 'success')
+		},
+		onError: error => toast(`取消失败 · ${String((error as Error).message || error)}`, 'error'),
+	})
+
+	const submit = () => {
+		// 去重后校验: 后端要求 2..40 个已知因子, 前置拦截省一次 422 往返
+		const factors = Array.from(new Set(draft.factors.filter(name => name.trim())))
+		if (factors.length < 2 || factors.length > 40) {
+			toast('请至少选择 2 个、至多 40 个因子', 'error')
+			return
+		}
+		if (draft.start && draft.end && draft.start >= draft.end) {
+			toast('开始日期必须早于结束日期', 'error')
+			return
+		}
+		const payload: MlTrainStartPayload = {
+			factor_names: factors,
+			asset_type: draft.assetType,
+			horizon: draft.horizon,
+			train_bars: draft.trainBars,
+			test_bars: draft.testBars,
+			max_symbols: draft.maxSymbols,
+			force: draft.force,
+		}
+		if (draft.start) payload.start = draft.start
+		if (draft.end) payload.end = draft.end
+		if (draft.seed.trim()) payload.seed = Number(draft.seed.trim())
+		start.mutate(payload)
+	}
+
+	const result = run?.result ?? null
+	const progress = run?.progress ?? null
+	const percent = progress && progress.total
+		? Math.round(((progress.done ?? 0) / progress.total) * 100)
+		: null
+
+	return (
+		<div className="grid min-h-[calc(100vh-9rem)] grid-cols-1 overflow-hidden rounded-card border border-border bg-surface xl:grid-cols-[20rem_minmax(0,1fr)]">
+			{/* 左侧: 启动表单 + 运行历史 */}
+			<aside className="flex min-h-0 flex-col gap-3 overflow-y-auto border-b border-border bg-base/20 p-3 xl:max-h-[calc(100vh-9rem)] xl:border-b-0 xl:border-r">
+				<div className="flex items-center gap-2">
+					<BrainCircuit className="h-4 w-4 text-accent" />
+					<span className="text-xs font-semibold text-foreground">ML 训练 (LightGBM)</span>
+				</div>
+				<p className="text-[10px] leading-4 text-muted">
+					把选中因子组合成特征训练排序模型: 滚动 CV 评估<span className="text-secondary">日度截面 rank IC</span>，
+					<span className="text-secondary">保留窗</span>只裁决一次 (NW-t)。这是初筛口径，不是策略收益；通过后再走既有挖掘漏斗深度验证。
+				</p>
+
+				{/* 因子多选 (与批量筛选同一注册表来源) */}
+				<div>
+					<div className="mb-1 flex items-center justify-between">
+						<span className={LABEL}>训练因子 (2-40)</span>
+						<span className="font-mono text-[10px] text-muted">已选 {draft.factors.length}</span>
+					</div>
+					<div className="relative mb-1">
+						<Search className="pointer-events-none absolute left-2 top-1/2 h-3 w-3 -translate-y-1/2 text-muted" />
+						<input type="text" value={factorQuery} onChange={e => setFactorQuery(e.target.value)}
+							placeholder="搜索因子 (名称/公式)" className={`${INPUT} pl-6`} />
+					</div>
+					<div className="max-h-44 space-y-1.5 overflow-y-auto rounded-input border border-border bg-surface p-1.5">
+						{Object.entries(factorGroups).map(([group, items]) => (
+							<div key={group}>
+								<div className="px-1 text-[9px] font-semibold text-muted">{group}</div>
+								{items.map(item => {
+									const checked = draft.factors.includes(item.id)
+									return (
+										<label key={item.id}
+											className={`flex cursor-pointer items-center gap-1.5 rounded-btn px-1 py-0.5 text-[10px] transition-colors ${checked ? 'bg-accent/[0.08] text-foreground' : 'text-secondary hover:bg-elevated/50'}`}>
+											<input type="checkbox" checked={checked} onChange={() => toggleFactor(item.id)}
+												className="h-3 w-3 shrink-0 accent-accent" />
+											<span className="min-w-0 truncate" title={`${item.label} (${item.id}) · ${item.desc}`}>{definitionOptionLabel(item)}</span>
+										</label>
+									)
+								})}
+							</div>
+						))}
+						{Object.keys(factorGroups).length === 0 && (
+							<div className="py-2 text-center text-[9px] text-muted">{columns.isLoading ? '因子加载中…' : '无匹配因子'}</div>
+						)}
+					</div>
+				</div>
+
+				<div className="grid grid-cols-2 gap-2">
+					<label className="col-span-2">
+						<span className={LABEL}>资产类型</span>
+						<select className={INPUT} value={draft.assetType} onChange={e => setDraft({ ...draft, assetType: e.target.value as 'stock' | 'etf' })}>
+							<option value="stock">股票</option>
+							<option value="etf">ETF</option>
+						</select>
+					</label>
+					<label>
+						<span className={LABEL}>预测周期 (日)</span>
+						<input type="number" min={1} max={20} className={INPUT} value={draft.horizon}
+							onChange={e => setDraft({ ...draft, horizon: Number(e.target.value) })} />
+					</label>
+					<label>
+						<span className={LABEL}>最大标的数</span>
+						<input type="number" min={50} max={2000} step={50} className={INPUT} value={draft.maxSymbols}
+							onChange={e => setDraft({ ...draft, maxSymbols: Number(e.target.value) })} />
+					</label>
+					<label>
+						<span className={LABEL}>CV 训练窗 (日)</span>
+						<input type="number" min={60} max={500} step={10} className={INPUT} value={draft.trainBars}
+							onChange={e => setDraft({ ...draft, trainBars: Number(e.target.value) })} />
+					</label>
+					<label>
+						<span className={LABEL}>CV 测试窗 (日)</span>
+						<input type="number" min={5} max={60} className={INPUT} value={draft.testBars}
+							onChange={e => setDraft({ ...draft, testBars: Number(e.target.value) })} />
+					</label>
+					<label>
+						<span className={LABEL}>随机种子 (可选)</span>
+						<input type="text" inputMode="numeric" placeholder="留空随机" className={INPUT} value={draft.seed}
+							onChange={e => setDraft({ ...draft, seed: e.target.value.replace(/[^0-9]/g, '') })} />
+					</label>
+					<label>
+						<span className={LABEL}>开始日期 (可选)</span>
+						<input type="date" className={INPUT} value={draft.start}
+							onChange={e => setDraft({ ...draft, start: e.target.value })} />
+					</label>
+					<label>
+						<span className={LABEL}>结束日期 (可选)</span>
+						<input type="date" className={INPUT} value={draft.end}
+							onChange={e => setDraft({ ...draft, end: e.target.value })} />
+					</label>
+					<label className="col-span-2 flex items-center gap-1.5 text-[10px] text-secondary">
+						<input type="checkbox" className="h-3 w-3 accent-accent" checked={draft.force}
+							onChange={e => setDraft({ ...draft, force: e.target.checked })} />
+						强制新建 (忽略同参数去重)
+					</label>
+				</div>
+
+				<div className="flex gap-2">
+					<button type="button" disabled={start.isPending} onClick={submit}
+						className="inline-flex h-8 flex-1 items-center justify-center gap-1.5 rounded-btn bg-accent text-xs font-medium text-white transition-colors hover:bg-accent/90 disabled:opacity-50">
+						{start.isPending ? <LoaderCircle className="h-3.5 w-3.5 animate-spin" /> : <Play className="h-3.5 w-3.5" />}
+						开始训练
+					</button>
+					{selectedActive && (
+						<button type="button" disabled={cancel.isPending} onClick={() => selectedRunId && cancel.mutate(selectedRunId)}
+							title="取消当前运行"
+							className="inline-flex h-8 items-center justify-center gap-1 rounded-btn border border-border px-2.5 text-xs text-secondary transition-colors hover:border-danger/40 hover:text-danger disabled:opacity-50">
+							<Square className="h-3.5 w-3.5" />
+						</button>
+					)}
+				</div>
+
+				<section className="border-t border-border pt-3">
+					<div className="mb-2 flex items-center justify-between">
+						<span className="text-[10px] font-semibold text-secondary">最近运行</span>
+						<button type="button" title="刷新历史" onClick={() => void runsQuery.refetch()} className="text-muted hover:text-accent">
+							<RefreshCw className={`h-3 w-3 ${runsQuery.isFetching ? 'animate-spin' : ''}`} />
+						</button>
+					</div>
+					<div className="max-h-56 space-y-1 overflow-y-auto">
+						{(runsQuery.data?.items ?? []).map(item => (
+							<button key={item.run_id} type="button" onClick={() => setSelectedRunId(item.run_id)}
+								className={`flex w-full items-center gap-2 rounded-btn px-2 py-1.5 text-left hover:bg-elevated ${selectedRunId === item.run_id ? 'bg-accent/10' : ''}`}>
+								<span className={`h-1.5 w-1.5 shrink-0 rounded-full ${SUCCESS.has(item.status) ? 'bg-success' : ACTIVE.has(item.status) ? 'bg-accent' : item.status === 'failed' ? 'bg-danger' : 'bg-muted'}`} />
+								<span className="min-w-0 flex-1 truncate font-mono text-[9px] text-secondary">{item.run_id}</span>
+								{item.cv?.ic_mean != null &&
+									<span className="shrink-0 font-mono text-[9px] text-muted">IC {formatNumber(item.cv.ic_mean, 3)}</span>}
+								<span className="shrink-0 text-[9px] text-muted">{statusLabel(item.status)}</span>
+							</button>
+						))}
+						{runsQuery.isError && <div className="text-[9px] text-danger">运行历史加载失败</div>}
+						{!runsQuery.isLoading && !runsQuery.isError && !runsQuery.data?.items.length &&
+							<div className="text-[9px] text-muted">暂无训练运行</div>}
+					</div>
+				</section>
+			</aside>
+
+			{/* 右侧: 详情 */}
+			<section className="min-w-0 bg-surface xl:max-h-[calc(100vh-9rem)] xl:overflow-y-auto">
+				{/* 状态条 */}
+				<div className={`flex min-w-0 items-center gap-2 border-b border-border px-3 py-2 ${run?.error ? 'bg-danger/5' : 'bg-base/20'}`}>
+					<StatusIcon status={run?.status} />
+					<div className="min-w-0 flex-1">
+						<div className="truncate text-[11px] font-medium text-foreground">
+							{run ? statusLabel(run.status) : 'ML 训练'}
+							{progress?.label ? ` · ${progress.label}` : ''}
+						</div>
+						{(run?.error || progress?.phase) && (
+							<div className={`mt-0.5 text-[9px] leading-4 ${run?.error ? 'whitespace-pre-wrap break-words text-danger' : 'truncate text-muted'}`} title={run?.error || progress?.phase}>
+								{run?.error || progress?.phase}
+							</div>
+						)}
+					</div>
+					{percent != null && <span className="shrink-0 font-mono text-[10px] text-secondary">{percent}%</span>}
+					{run?.run_id && <span className="hidden max-w-40 truncate font-mono text-[9px] text-muted sm:block">{run.run_id}</span>}
+				</div>
+
+				{!run ? (
+					<div className="min-h-[32rem]">
+						<EmptyState icon={BrainCircuit} title="尚无训练结果" hint="在左侧选择至少 2 个因子并设置预测周期与 CV 窗口后点击「开始训练」。任务在独立 worker 中运行，可切换页面或刷新后按 run ID 重连。" />
+					</div>
+				) : !result ? (
+					<div className="min-h-[32rem]">
+						<EmptyState icon={BrainCircuit} title={ACTIVE.has(run.status) ? '训练任务正在执行' : '该运行无结果'} hint={ACTIVE.has(run.status) ? '正在加载行情面板并滚动训练验证，请稍候…' : '运行未成功完成，无模型评估数据。'} />
+					</div>
+				) : (
+					<div className="space-y-4 p-3">
+						{/* 面板概览 */}
+						<div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+							<Stat label="标的数" value={`${result.panel.n_symbols}${result.panel.universe_total > result.panel.n_symbols ? ` / ${result.panel.universe_total}` : ''}`} />
+							<Stat label="交易日" value={`${result.panel.n_days}`} sub={`训练 ${result.panel.n_train_days} · 保留 ${result.panel.n_holdout_days}`} />
+							<Stat label="CV 折数" value={`${result.cv.n_folds}`} sub={`训练 ${result.cv.train_bars} 日 · 测试 ${result.cv.test_bars} 日`} />
+							<Stat label="耗时" value={`${(result.elapsed_ms / 1000).toFixed(1)}s`} sub={result.algorithm_version} />
+						</div>
+						<div className="rounded-card border border-border bg-base/20 px-3 py-2 text-[10px] leading-4 text-muted">
+							训练窗 {result.panel.train_start} ~ {result.panel.train_end} · 保留窗 {result.panel.holdout_start} ~ {result.panel.holdout_end}
+							{' '}· 日度截面 rank IC 初筛口径，不是策略收益；保留窗只裁决一次。
+						</div>
+
+						{/* 保留窗裁决 */}
+						<div>
+							<div className="mb-1.5 flex items-center gap-2 text-[10px] font-semibold text-secondary">
+								保留窗裁决
+								<span className="font-normal text-muted">一次性样本外 · NW-t 稳健显著性</span>
+							</div>
+							<div className="grid grid-cols-2 gap-2 sm:grid-cols-5">
+								<Stat label="IC 均值" value={formatNumber(result.holdout.ic_mean, 4)} sub={`IC 波动 ${formatNumber(result.holdout.ic_std, 4)}`} />
+								<Stat label="IR" value={formatNumber(result.holdout.ir, 2)} />
+								<Stat label="NW-t" value={formatNumber(result.holdout.newey_west_t, 2)} />
+								<Stat label="p 值" value={formatNumber(result.holdout.newey_west_p, 4)} />
+								<Stat label="覆盖率" value={formatPct(result.holdout.coverage)} sub={`${result.holdout.n_days} 日 · ${result.holdout.n_rows} 行`} />
+							</div>
+						</div>
+
+						{/* CV 各折 */}
+						<div>
+							<div className="mb-1.5 flex items-center gap-2 text-[10px] font-semibold text-secondary">
+								滚动 CV ({result.cv.n_folds} 折)
+								<span className="font-normal text-muted">均值 IC {formatNumber(result.cv.ic_mean, 4)} · 退化折不参与裁决</span>
+							</div>
+							{result.cv.folds.length === 0 ? (
+								<div className="rounded-card border border-border bg-base/20 px-3 py-4 text-center text-[10px] text-muted">无有效 CV 折</div>
+							) : (
+								<div className="overflow-x-auto rounded-card border border-border">
+									<div className="min-w-[760px]">
+										<div className="grid grid-cols-[40px_minmax(150px,1.4fr)_minmax(150px,1.4fr)_repeat(4,minmax(60px,1fr))_56px] border-b border-border bg-base/50 px-2 py-1.5 text-[9px] font-medium text-muted">
+											<span>折</span><span>训练窗</span><span>测试窗</span>
+											<span>训练行数</span><span>测试行数</span><span>IC均值</span><span>IR</span><span>标记</span>
+										</div>
+										{result.cv.folds.map(fold => (
+											<div key={fold.fold}
+												title={`IC 波动 ${formatNumber(fold.ic_std, 4)} · 测试 ${fold.n_days} 日`}
+												className="grid grid-cols-[40px_minmax(150px,1.4fr)_minmax(150px,1.4fr)_repeat(4,minmax(60px,1fr))_56px] border-b border-border/50 px-2 py-1 text-[10px] text-secondary last:border-b-0">
+												<span className="font-mono">{fold.fold}</span>
+												<span className="font-mono text-[9px]">{fold.train_start} ~ {fold.train_end}</span>
+												<span className="font-mono text-[9px]">{fold.test_start} ~ {fold.test_end}</span>
+												<span className="font-mono">{fold.n_train_rows}</span>
+												<span className="font-mono">{fold.n_test_rows}</span>
+												<span className="font-mono text-foreground">{formatNumber(fold.ic_mean, 4)}</span>
+												<span className="font-mono">{formatNumber(fold.ir, 2)}</span>
+												{fold.degenerate
+													? <span className="text-warning" title="样本退化, 该折统计不可信">退化</span>
+													: <span className="text-muted">—</span>}
+											</div>
+										))}
+									</div>
+								</div>
+							)}
+						</div>
+
+						{/* 特征重要性 */}
+						{result.feature_importance.length > 0 && (
+							<div>
+								<div className="mb-1.5 flex items-center gap-2 text-[10px] font-semibold text-secondary">
+									特征重要性
+									<span className="font-normal text-muted">按增益占比降序 (gain share)</span>
+								</div>
+								<div className="space-y-1">
+									{result.feature_importance.map(item => (
+										<div key={item.factor} className="flex items-center gap-2 text-[10px]">
+											<span className="w-40 shrink-0 truncate font-mono text-secondary" title={item.factor}>{item.factor}</span>
+											<div className="h-1.5 min-w-0 flex-1 overflow-hidden rounded-full bg-base/60">
+												<div className="h-full rounded-full bg-accent/70" style={{ width: `${Math.max(0, Math.min(1, item.gain_share)) * 100}%` }} />
+											</div>
+											<span className="w-12 shrink-0 text-right font-mono text-muted">{formatPct(item.gain_share)}</span>
+										</div>
+									))}
+								</div>
+							</div>
+						)}
+
+						{/* 模型信息 */}
+						<div className="rounded-card border border-border bg-base/20 px-3 py-2 text-[10px] leading-4 text-muted" title={result.model.path}>
+							LightGBM · 树数 {result.model.num_trees} · 特征数 {result.model.feature_names.length}
+						</div>
+					</div>
+				)}
+			</section>
+		</div>
+	)
+}
+
+function Stat({ label, value, sub }: { label: string; value: string; sub?: string }) {
+	return (
+		<div className="rounded-card border border-border bg-base/20 px-3 py-2">
+			<div className="text-[9px] text-muted">{label}</div>
+			<div className="mt-0.5 font-mono text-sm font-medium text-foreground">{value}</div>
+			{sub && <div className="mt-0.5 text-[9px] text-muted">{sub}</div>}
+		</div>
+	)
+}

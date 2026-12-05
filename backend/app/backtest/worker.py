@@ -240,6 +240,10 @@ def make_worker_task(kind: str, data_dir: Path, config) -> dict[str, Any]:
         if not isinstance(config, dict):
             raise TypeError("evolution worker config must be a dict")
         encoded = dict(config)
+    elif kind == "ml_train":
+        if not isinstance(config, dict):
+            raise TypeError("ml_train worker config must be a dict")
+        encoded = dict(config)
     else:
         raise ValueError(f"unsupported worker task kind: {kind}")
     return {
@@ -361,6 +365,18 @@ def _worker_entry(task: dict[str, Any], event_queue, cancel_event) -> None:
 
             payload = dict(task["config"])
             result = run_evolution_runtime(
+                {**payload.get("request", {}), "run_id": payload.get("run_id")},
+                data_dir=data_dir,
+                service=service,
+                progress_cb=_progress,
+                cancel_check=cancel_event,
+            )
+        elif kind == "ml_train":
+            # 延迟导入: ML 栈 (lightgbm/scipy) 只在 ML 训练 worker 里加载。
+            from app.backtest.ml_train_runtime import run_ml_train_runtime
+
+            payload = dict(task["config"])
+            result = run_ml_train_runtime(
                 {**payload.get("request", {}), "run_id": payload.get("run_id")},
                 data_dir=data_dir,
                 service=service,
