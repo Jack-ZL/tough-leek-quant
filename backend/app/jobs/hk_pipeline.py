@@ -222,7 +222,8 @@ def run_hk_sync(
         failed: list[str] = []
         try:
             rows, _changed = kline_sync_hk.sync_hk_adj_factor(
-                repo, client=client, failed_out=failed,
+                repo, include_cny_counter=include_cny_counter,
+                client=client, failed_out=failed,
                 on_progress=_throttled_progress("复权因子"),
             )
             result["adj_factor_rows"] = rows

@@ -349,6 +349,64 @@ _BATCH_SYMS = ["00700.HK", "09988.HK", "01810.HK", "02318.HK", "03690.HK"]
 _BATCH_TABLE = {s.split(".")[0]: [KLINE_00700_PREV, KLINE_00700] for s in _BATCH_SYMS}
 
 
+def test_incremental_start_is_per_symbol(tmp_path):
+    """🔴 增量起点按**每标的**取, 不是全库 max(date)。
+
+    单标的拉取失败是软跳过: 全库水位会让成功标的把起点推进, 失败标的的缺日
+    **永远不被回补**。每标的用自己的 max(date)+1, 无历史的标的全量回填。
+    """
+    _seed_universe(tmp_path, ["00700.HK", "09988.HK", "01810.HK"])
+    repo = KlineRepository(DataStore(tmp_path))
+    # 00700 已同步到 11-20; 09988 只到 11-19 (模拟上一轮拉取失败); 01810 无历史
+    round1 = _FakeClient({
+        "00700": [KLINE_00700_PREV, KLINE_00700], "09988": [KLINE_00700_PREV],
+    })
+    sync_hk.sync_hk_daily(repo, client=round1, incremental=False)
+
+    round2 = _FakeClient({})
+    sync_hk.sync_hk_daily(repo, client=round2)
+
+    begs = {c["code"]: c["beg"] for c in round2.calls}
+    assert begs == {
+        "hk00700": "2026-11-21",
+        "hk09988": "2026-11-20",   # 失败标的从自己的缺日补起, 不被全库水位拖着走
+        "hk01810": "1990-01-01",   # 无历史的标的全量回填
+    }
+
+
+def test_incremental_backfills_failed_symbol_gap(tmp_path):
+    """端到端: 上一轮单标的失败后, 下一轮增量必须把该标的的缺日补回来。
+
+    假客户端按 beg 过滤返回行 (与真实上游同语义), 旧的全库水位实现会把失败
+    标的的窗口关死, 这里钉死它能自愈。
+    """
+    _seed_universe(tmp_path, ["00700.HK", "09988.HK"])
+    repo = KlineRepository(DataStore(tmp_path))
+    round1 = _FakeClient({
+        "00700": [KLINE_00700_PREV, KLINE_00700],
+        "09988": TencentError("模拟上一轮拉取失败"),
+    })
+    sync_hk.sync_hk_daily(repo, client=round1, incremental=False)
+
+    class _BegAwareClient(_FakeClient):
+        def kline_daily(self, code, count=2000, *, beg=None, end=None):
+            rows = super().kline_daily(code, count, beg=beg, end=end)
+            if beg is not None:
+                return [r for r in rows if r[0] >= beg]
+            return rows
+
+    round2 = _BegAwareClient({
+        "00700": [KLINE_00700], "09988": [KLINE_00700_PREV, KLINE_00700],
+    })
+    n = sync_hk.sync_hk_daily(repo, client=round2)
+
+    assert n == 2, "09988 的两根缺日K必须被回补 (00700 已是最新, 0 行)"
+    rows = repo.execute_all(
+        "SELECT count(*) FROM kline_hk_daily WHERE symbol='09988.HK'"
+    )
+    assert rows[0][0] == 2
+
+
 def test_batched_write_matches_per_symbol_write(tmp_path):
     """🔴 攒批只改落库**粒度**, 不改落库**结果**。
 

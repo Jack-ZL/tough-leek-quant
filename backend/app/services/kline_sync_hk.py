@@ -31,7 +31,7 @@ from __future__ import annotations
 
 import json
 import logging
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
@@ -90,6 +90,7 @@ def iter_hk_daily_frames(
     *,
     beg: date | None = HK_KLINE_BEG_DEFAULT,
     end: date | None = None,
+    beg_by_symbol: Mapping[str, date] | None = None,
 ) -> Iterator[pl.DataFrame]:
     """逐标的拉港股日K, 一标的一帧流式产出 (供调用方逐批落盘, 控制峰值内存)。
 
@@ -103,11 +104,18 @@ def iter_hk_daily_frames(
     入参已删除而非留成惰性参数 —— 没有生产调用方传它, 留着只会让人以为还能调。
     由 ``test_uses_raw_endpoint_never_hkfqkline`` 钉死。
 
+    ``beg_by_symbol`` 给每标的**各自**的起点 (增量同步用, 见
+    :func:`hk_daily_latest_dates`); 未列出的标的回落到 ``beg``。某标的起点晚于
+    ``end`` 时直接跳过, 不发必然为空的请求。
+
     ⚠️ 产出帧**不含 ``amount`` 列** (腾讯 6 列端点不提供成交额), 见模块 docstring。
     """
     for symbol in symbols:
+        sym_beg = beg_by_symbol.get(symbol, beg) if beg_by_symbol is not None else beg
+        if sym_beg is not None and end is not None and sym_beg > end:
+            continue  # 该标的已是最新, 不发必然为空的请求
         try:
-            rows = hk_kline.fetch_hk_kline_rows(client, symbol, beg=beg, end=end)
+            rows = hk_kline.fetch_hk_kline_rows(client, symbol, beg=sym_beg, end=end)
         except TencentError as e:
             logger.warning("港股日K %s 拉取失败, 跳过: %s", symbol, e)
             continue
@@ -143,6 +151,31 @@ def latest_hk_daily_date(repo) -> date | None:
     return d if isinstance(d, date) else date.fromisoformat(str(d))
 
 
+def hk_daily_latest_dates(repo) -> dict[str, date]:
+    """已落库港股日K的**每标的**最大交易日; 无数据返回空 dict。
+
+    🔴 增量同步必须用它而不是 :func:`latest_hk_daily_date` 的全库 max(date):
+    单标的拉取失败是软跳过 (见 :func:`iter_hk_daily_frames`), 全库水位会随成功
+    标的推进, 把失败标的的回补窗口**永久关上** —— 缺日永不自愈。按标的取
+    max(date)+1 当起点, 失败标的下一轮自动从自己的缺日补起。
+    一次 GROUP BY 取全部标的, 不做 N 次查询。
+    """
+    try:
+        rows = repo.execute_all(
+            "SELECT symbol, max(date) FROM kline_hk_daily GROUP BY symbol"
+        )
+    except Exception as e:  # noqa: BLE001
+        # 与 latest_hk_daily_date 同理: 空目录下视图未注册是首次同步的正常状态
+        logger.debug("kline_hk_daily 视图不可用, 按无历史处理: %s", e)
+        return {}
+    out: dict[str, date] = {}
+    for sym, d in rows:
+        if sym is None or d is None:
+            continue
+        out[str(sym)] = d if isinstance(d, date) else date.fromisoformat(str(d))
+    return out
+
+
 #: 日K 攒批落库的标的批大小 (默认值, 可被 ``sync_hk_daily(batch_size=)`` 覆盖)。
 #:
 #: 🔴 这是**性能契约**, 不是随手可调的旋钮。``_write_daily_partition`` 按 ``date``
@@ -172,8 +205,10 @@ def sync_hk_daily(
 ) -> int:
     """同步港股日K → ``kline_hk_daily/``。返回写入的行数。
 
-    ``incremental=True`` 且未显式给 ``start`` 时, 起点取已落库最大日期的**次日**;
-    无历史则全量回填。港股无 T+1 限制但日K口径与 A 股一致 (按交易日分区)。
+    ``incremental=True`` 且未显式给 ``start`` 时, 起点按**每标的**已落库最大日期
+    的**次日**取 (无历史的标的全量回填) —— 不能用全库最大日: 单标的拉取失败是
+    软跳过, 全库水位会让成功标的替失败标的把回补窗口永久关上。港股无 T+1 限制
+    但日K口径与 A 股一致 (按交易日分区)。
 
     ``on_progress(done, total)`` 供前端进度条使用, 每标的回调一次。
 
@@ -207,10 +242,11 @@ def sync_hk_daily(
         logger.info("港股日K同步: 标的清单为空, 跳过")
         return 0
 
+    beg_by_symbol: dict[str, date] | None = None
     if start is None and incremental:
-        latest = latest_hk_daily_date(repo)
-        if latest is not None:
-            start = latest + timedelta(days=1)
+        latest_by_symbol = hk_daily_latest_dates(repo)
+        if latest_by_symbol:
+            beg_by_symbol = {s: d + timedelta(days=1) for s, d in latest_by_symbol.items()}
     # beg/end 直接传 date: 腾讯要 ISO 格式 (``YYYY-MM-DD``), 换源前这里是东财的
     # ``YYYYMMDD`` 字符串。end=None ⇒ 该侧留空, 上游语义「取到最新」。
     beg = start if start is not None else HK_KLINE_BEG_DEFAULT
@@ -244,7 +280,9 @@ def sync_hk_daily(
         pending_rows = 0
 
     try:
-        for df in iter_hk_daily_frames(client, universe, beg=beg, end=end):
+        for df in iter_hk_daily_frames(
+            client, universe, beg=beg, end=end, beg_by_symbol=beg_by_symbol
+        ):
             pending.append(df)
             pending_rows += df.height
             done += 1
@@ -267,7 +305,7 @@ def sync_hk_daily(
         repo.rebuild_views()
     logger.info(
         "港股日K同步完成: %d 标的 / 写入 %d 行 (beg=%s end=%s)",
-        total, written, beg, end or "最新",
+        total, written, "按标的增量" if beg_by_symbol else beg, end or "最新",
     )
     return written
 
@@ -350,10 +388,10 @@ class HkAdjCoverage(NamedTuple):
     ``cum_factor.fill_null(1.0)``, 而后者会被当成「该股从无分红」→ 前复权价静默偏高、
     MA/MACD 静默失真, 属 CONTRIBUTING §3 的「看起来对但错」。
 
-    - ``covered``   —— 拉取成功。库里没有它的行 = **确认无除权事件**,
-      ``fill_null(1.0)`` 是正确语义, 可以算。
-    - ``uncovered`` —— 拉取失败, 或因本地无原始日K而定不出参考价。库里没有它的行 =
-      **不知道**, 必须拒算。
+    - ``covered``   —— 拉取成功**且所有窗口内事件都能折算为因子**。库里没有它的行 =
+      **确认无除权事件**, ``fill_null(1.0)`` 是正确语义, 可以算。
+    - ``uncovered`` —— 拉取失败、本地无原始日K定不出参考价, 或存在窗口内无法折算
+      的除权事件 (外币宣派无港币等值等)。因子链**不完整**, 必须拒算。
     """
 
     covered: frozenset[str]
@@ -417,6 +455,7 @@ def sync_hk_adj_factor(
     repo,
     *,
     symbols: Sequence[str] | None = None,
+    include_cny_counter: bool = False,
     client: EastmoneyClient | None = None,
     batch_size: int | None = None,
     on_progress=None,
@@ -448,12 +487,21 @@ def sync_hk_adj_factor(
     标的的分红史是「拉到了」还是「不知道」; :func:`sync_hk_enriched` 据此**按标的
     拒算**, 而不是让缺因子的标的走 ``fill_null(1.0)`` 被当成「从无分红」。
 
+    ``include_cny_counter`` 必须与日K同步同口径透传: 日K含人民币柜台而因子不含,
+    CNY 标的就永远没有因子, enriched 逐轮拒算 (universe 分叉)。
+
+    🔴 **fail closed**: 分红史拉到了, 但存在**窗口内无法折算为因子**的除权事件
+    (外币宣派无港币等值 / 比例闸剔除) 时, 该标的记为 **uncovered** 而非 covered
+    —— 因子链不完整时前复权会静默偏高, 宁可拒算也不谎报完整。
+
     ``on_progress(done, total)`` 每标的回调一次, 与 :func:`sync_hk_daily` 同口径。
     """
     from app.parquet import scan_daily_parquet
 
     data_dir = repo.store.data_dir
-    universe = list(symbols) if symbols is not None else hk_daily_universe(data_dir)
+    universe = list(symbols) if symbols is not None else hk_daily_universe(
+        data_dir, include_cny_counter=include_cny_counter
+    )
     if not universe:
         logger.info("港股复权因子同步: 标的清单为空, 跳过")
         return 0, []
@@ -513,8 +561,18 @@ def sync_hk_adj_factor(
                         failed.append(sym)
                         events = None
                     if events is not None:
-                        succeeded.add(sym)
-                        f = hk_dividend.build_hk_adj_factors(sym, events, closes)
+                        blocked: list[date] = []
+                        f = hk_dividend.build_hk_adj_factors(
+                            sym, events, closes, blocked_out=blocked
+                        )
+                        if blocked:
+                            logger.warning(
+                                "港股 %s 有 %d 个窗口内除权事件无法折算为因子 (%s), "
+                                "记为 uncovered, enriched 将拒算 (fail closed)",
+                                sym, len(set(blocked)), sorted(set(blocked)),
+                            )
+                        else:
+                            succeeded.add(sym)
                         if not f.is_empty():
                             frames.append(f)
                 done += 1
@@ -616,14 +674,14 @@ def sync_hk_enriched(
     警告的「看起来对但错」, 故 fail closed 而非静默用原始价 (方案 §13/§15)。
     仅当明确知道自己在做什么 (如构造测试夹具) 才传 ``False``。
 
-    🔴 **两处已知近似 —— 是数据源现状不是 bug, 但读端必须知道**:
+    🔴 **读端必须知道的两件事**:
 
     1. **部分分红事件无法折算为港币数值** (外币宣派未给折算值 / 分派股份
-       spin-off / 红利认股权证), :func:`hk_dividend.build_hk_adj_factors` 对它们
-       **warn + 跳过**, 这些除净日前后仍会有跳变失真。逐条告警可见, 不是静默。
-       ⚠️ 占比**因标的而异, 以美元宣派的老牌蓝筹最高**: 2026-11-21 实测汇丰
-       ``00005`` 的 95 条事件里有 20 条 (21%) 是 ``每股派美元X元(可选择以股代息)``
-       —— 上游未给港币等值, 自行按汇率折算即伪造数据 (CONTRIBUTING §3), 故只能跳过。
+       spin-off / 红利认股权证) —— 自行按汇率折算即伪造数据 (CONTRIBUTING §3),
+       故 :func:`sync_hk_adj_factor` 把含这类**窗口内**事件的标的记为
+       **uncovered**, 本函数据凭据**拒算** (fail closed)。早期版本是 warn+跳过
+       却仍记 covered, 前复权静默偏高; 占比以美元宣派的老牌蓝筹最高 (2026-11-21
+       实测汇丰 ``00005`` 的 95 条事件里 20 条 = 21% 无港币等值)。
     2. **换手率用当前流通股本回溯全历史**。港股无历史股本表 (``historical_shares=None``),
        而 CONTRIBUTING §3.4 要求「优先使用公告日不晚于目标交易日的历史股本」。港股
        全流通、股本变动主要来自增发/回购, 误差通常小于 A 股, 但**不等于没有**。
@@ -807,6 +865,7 @@ __all__ = [
     "HkEnrichedDropReport",
     "hk_adj_coverage_path",
     "hk_adj_factor_path",
+    "hk_daily_latest_dates",
     "hk_daily_universe",
     "hk_enriched_instruments",
     "iter_hk_daily_frames",

@@ -467,9 +467,12 @@ class KlineRepository:
         self._hk_enriched_cache_date: date | None = None
         # 港股 enriched 批量区间的**单条目**结果缓存 (见 get_hk_enriched_range)。
         # 自选端点在行情 tick 上每拍调一次, 不缓存就是每拍一次磁盘 scan。
-        # key 为 None 表示从未读过; 值可以是 None (超窗/无数据也缓存, 避免每拍重试)。
-        self._hk_enriched_range_key: tuple[date, date, tuple[str, ...], tuple[str, ...]] | None = None
-        self._hk_enriched_range_cache: pl.DataFrame | None = None
+        # 🔴 (key, frame) 必须作为**一个元组一次赋值**: 分两步写 key 和帧, 并发读者
+        # 会在两步之间命中「新 key + 旧帧」, 拿到**另一个窗口**的数据。
+        # None 表示从未读过; 帧可以是 None (超窗/无数据也缓存, 避免每拍重试)。
+        self._hk_enriched_range_snapshot: tuple[
+            tuple[date, date, tuple[str, ...], tuple[str, ...]], pl.DataFrame | None
+        ] | None = None
 
         # ---- enriched 后台预热 ----
         # 启动时 compute_indicators (107万行, 低配机 50s+) 移出 lifespan 关键路径,
@@ -2665,8 +2668,9 @@ class KlineRepository:
         if keep is not None and not keep:
             return None
         key = (start, end, tuple(symbols or ()), tuple(columns or ()))
-        if key == self._hk_enriched_range_key:
-            return self._hk_enriched_range_cache
+        snapshot = self._hk_enriched_range_snapshot
+        if snapshot is not None and snapshot[0] == key:
+            return snapshot[1]
 
         df: pl.DataFrame | None = None
         try:
@@ -2687,8 +2691,7 @@ class KlineRepository:
             # glob 无匹配文件 = 从未同步过港股 enriched, 是正常状态而非故障
             # (与 :meth:`_scan_hk_enriched_symbol` 同口径)。
             logger.debug("港股 enriched 区间扫描失败 (可能尚未同步): %s", e)
-        self._hk_enriched_range_key = key
-        self._hk_enriched_range_cache = df
+        self._hk_enriched_range_snapshot = (key, df)
         return df
 
     def invalidate_hk_enriched(self) -> None:
@@ -2699,8 +2702,7 @@ class KlineRepository:
         """
         self._hk_enriched_cache = None
         self._hk_enriched_cache_date = None
-        self._hk_enriched_range_key = None
-        self._hk_enriched_range_cache = None
+        self._hk_enriched_range_snapshot = None
 
     def _filter_cached(
         self, cached: pl.DataFrame, symbol: str, columns: list[str] | None

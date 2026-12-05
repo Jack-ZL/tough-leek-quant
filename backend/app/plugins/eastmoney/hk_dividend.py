@@ -25,7 +25,9 @@
 - ⚠️ **报表无数值型派息列**: 全部 12 个字段里金额只存在于 ``PLAN_EXPLAIN``
   中文文本 (``'每股派港币5.3元'``), 必须解析。抽样 1159 条事件见 51 种句式骨架,
   :func:`parse_hk_dividend_plan` 覆盖 **96.98%**, 余下 35 条源数据本身无港币
-  数值 (外币未折算 / 分派股份 / 权证), 一律 warn+skip 而非编造汇率。
+  数值 (外币未折算 / 分派股份 / 权证), 一律 warn+skip 而非编造汇率; 含这类
+  **窗口内**事件的标的由 :func:`app.services.kline_sync_hk.sync_hk_adj_factor`
+  记为 uncovered, enriched 拒算 (fail closed, 见 ``blocked_out``)。
 - ⚠️ **按除净日过滤只认斜杠格式** (2026-11-21 复测订正): 旧结论「不支持按除净日
   过滤」源于用单引号 + 横杠的探针 ``(EX_DIVIDEND_DATE>='2024-01-01')``, 该写法
   今天直接报 ``filter字段中字符串参数格式错误``。改用双引号后, **斜杠**上下界都
@@ -453,6 +455,8 @@ def build_hk_adj_factors(
     symbol: str,
     events: Iterable[Mapping],
     closes: Mapping[date, float],
+    *,
+    blocked_out: list[date] | None = None,
 ) -> pl.DataFrame:
     """分红事件 + 原始收盘价 → 规范复权因子帧 (``symbol/trade_date/ex_factor`` + 明细列)。
 
@@ -479,6 +483,12 @@ def build_hk_adj_factors(
       挡: 它穿过所有 ``>``/``<=`` 比较 (NaN 比较恒 False), 产出的 NaN 因子经
       ``cum_prod`` 会污染该除净日之后**整条**价格序列, 比漏一个事件严重得多。
 
+    ``blocked_out`` (可选) 收集**窗口内却无法产出因子**的除净日: 方案无法解析、
+    比例闸剔除、参考价非正/非有限。调用方 (:func:`app.services.kline_sync_hk.sync_hk_adj_factor`)
+    据此把标的记为 uncovered, enriched 拒算 —— 跳过事件却谎报因子链完整, 前复权
+    会静默偏高 (CONTRIBUTING §3「看起来对但错」)。**窗口之前**的事件不收集:
+    本地序列从首个收盘日开始, 更早的因子影响不到落库区间。
+
     ``closes`` 为空或 ``events`` 为空 → 返回**空帧**, 语义是「无除权事件」
     (原始价即复权价), 与「取数失败」不同, 调用方不可混淆。
     """
@@ -488,6 +498,7 @@ def build_hk_adj_factors(
     closes = {d: c for d, c in closes.items() if c is not None}
     if not closes:
         return pl.DataFrame()
+    first_day = min(closes)
 
     # 按除净日聚合: 同日多方案 (如末期息 + 特别息) 必须合并, 否则去重会丢事件。
     agg: dict[date, list[float]] = {}
@@ -504,6 +515,8 @@ def build_hk_adj_factors(
                 "%s %s %r",
                 symbol, ex.isoformat(), ev.get("PLAN_EXPLAIN"),
             )
+            if blocked_out is not None and ex > first_day:
+                blocked_out.append(ex)
             continue
         slot = agg.setdefault(ex, [0.0, 0.0])
         slot[0] += plan.dividend_hkd
@@ -529,6 +542,8 @@ def build_hk_adj_factors(
         # ex_factor, 再经 _apply_adj_factor 的 cum_prod 污染该日之后整条价格序列。
         if not math.isfinite(p) or p <= 0.0:
             logger.warning("港股 %s %s 前收盘价非正或非有限 (%s), 跳过", symbol, prev_day, p)
+            if blocked_out is not None:
+                blocked_out.append(ex)
             continue
         if dividend / p > HK_ADJ_MAX_DIVIDEND_RATIO:
             logger.warning(
@@ -536,12 +551,16 @@ def build_hk_adj_factors(
                 "%.0f%% (疑似把汇率/总额误当每股金额), 跳过",
                 symbol, ex, dividend, p, dividend / p * 100, HK_ADJ_MAX_DIVIDEND_RATIO * 100,
             )
+            if blocked_out is not None:
+                blocked_out.append(ex)
             continue
         if bonus < 0.0 or bonus > HK_ADJ_MAX_BONUS_RATIO:
             logger.warning(
                 "港股 %s 除净日 %s 送转比例 %.4f 超出合理上限 %.1f, 跳过",
                 symbol, ex, bonus, HK_ADJ_MAX_BONUS_RATIO,
             )
+            if blocked_out is not None:
+                blocked_out.append(ex)
             continue
         ref = (p - dividend) / (1.0 + bonus)
         if not math.isfinite(ref) or ref <= 0.0:
@@ -549,6 +568,8 @@ def build_hk_adj_factors(
                 "港股 %s 除净日 %s 参考价非正或非有限 (P=%.4f D=%.6f B=%.4f), 跳过",
                 symbol, ex, p, dividend, bonus,
             )
+            if blocked_out is not None:
+                blocked_out.append(ex)
             continue
         rows.append({
             "symbol": symbol,

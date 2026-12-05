@@ -422,7 +422,52 @@ def test_clear_cache_drops_hk_range_cache(repo):
     """``clear_cache`` (清数据/重置) 必须连港股区间缓存一起清。"""
     repo.append_hk_enriched(_enriched_frame("00700.HK", _dates(5), _ramp(5)))
     repo.get_hk_enriched_range(END - dt.timedelta(days=4), END)
-    assert repo._hk_enriched_range_cache is not None, "前置条件: 缓存应已建"
+    assert repo._hk_enriched_range_snapshot is not None, "前置条件: 缓存应已建"
     repo.clear_cache()
-    assert repo._hk_enriched_range_cache is None
-    assert repo._hk_enriched_range_key is None
+    assert repo._hk_enriched_range_snapshot is None
+
+
+def test_range_cache_key_and_frame_published_atomically(repo, monkeypatch):
+    """🔴 回归钉: key 与帧必须**一次赋值**发布。
+
+    分两步写 (先 key 后帧) 时, 并发读者会在两步之间命中「新 key + 旧帧」, 拿到
+    **另一个窗口**的数据。这里用 __setattr__ 钩子模拟恰好在发布瞬间闯入的读者:
+    旧实现返回旧窗口的帧, 新实现只能返回本窗口的帧。
+    """
+    dates_a = _dates(5, end=END - dt.timedelta(days=10))
+    dates_b = _dates(5, end=END)
+    repo.append_hk_enriched(_enriched_frame("00700.HK", dates_a, _ramp(5)))
+    repo.append_hk_enriched(_enriched_frame("09988.HK", dates_b, _ramp(5)))
+    start_a, end_a = dates_a[0], dates_a[-1]
+    start_b, end_b = dates_b[0], dates_b[-1]
+    # 先用窗口 A 填充缓存
+    assert repo.get_hk_enriched_range(start_a, end_a, symbols=["00700.HK"]).height == 5
+
+    observed: list[pl.DataFrame | None] = []
+    cls = type(repo)
+    orig_setattr = cls.__setattr__
+    in_hook = False
+
+    def hook(self, name, value):
+        nonlocal in_hook
+        orig_setattr(self, name, value)
+        if in_hook or name not in ("_hk_enriched_range_key", "_hk_enriched_range_snapshot"):
+            return
+        in_hook = True
+        try:
+            observed.append(self.get_hk_enriched_range(start_b, end_b, symbols=["09988.HK"]))
+        finally:
+            in_hook = False
+
+    monkeypatch.setattr(cls, "__setattr__", hook)
+    try:
+        got = repo.get_hk_enriched_range(start_b, end_b, symbols=["09988.HK"])
+    finally:
+        monkeypatch.undo()
+
+    assert got is not None and got["symbol"].unique().to_list() == ["09988.HK"]
+    assert observed, "发布瞬间未被观测到 (缓存属性名变了?)"
+    for df in observed:
+        assert df is not None and df["symbol"].unique().to_list() == ["09988.HK"], (
+            "发布瞬间的读者拿到了另一个窗口的帧 (key/帧非原子发布)"
+        )

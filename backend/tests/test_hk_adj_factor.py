@@ -369,6 +369,36 @@ def test_unparseable_plan_is_skipped_with_warning(caplog):
     assert "无法解析" in caplog.text
 
 
+def test_blocked_out_collects_in_window_unparseable_events():
+    """🔴 窗口内无法折算的事件必须报告给调用方 (fail-closed 凭据)。
+
+    窗口之前的事件不影响落库序列 (本地序列从首个收盘日开始), 不收集。
+    """
+    closes = _closes(
+        (dt.date(2026, 9, 1), 100.0), (dt.date(2026, 9, 2), 101.0),
+        (dt.date(2026, 9, 3), 102.0),
+    )
+    blocked: list[dt.date] = []
+    f = hd.build_hk_adj_factors("00005.HK", [
+        _ev("2026-08-01", "每股派美元0.1元"),   # 窗口前: 不影响落库序列
+        _ev("2026-09-02", "每股派美元0.1元"),   # 窗口内无港币等值 → 必须报告
+        _ev("2026-09-03", "每股派港币1元"),     # 正常事件
+    ], closes, blocked_out=blocked)
+    assert blocked == [dt.date(2026, 9, 2)]
+    assert f["trade_date"].to_list() == [dt.date(2026, 9, 3)]
+
+
+def test_blocked_out_collects_ratio_gate_rejections():
+    """比例合理性闸剔除的事件同样是「窗口内却没产出因子」, 必须报告。"""
+    closes = _closes((dt.date(2026, 9, 1), 10.0), (dt.date(2026, 9, 2), 9.0))
+    blocked: list[dt.date] = []
+    f = hd.build_hk_adj_factors("00700.HK", [
+        _ev("2026-09-02", "每股派港币100元"),  # D/P = 10 > 0.9 → 合理性闸剔除
+    ], closes, blocked_out=blocked)
+    assert f.is_empty()
+    assert blocked == [dt.date(2026, 9, 2)]
+
+
 def test_row_without_ex_date_is_skipped():
     """无除净日 = 尚未实施, 不影响历史价格 → 跳过, 不告警刷屏。"""
     closes = _closes((dt.date(2026, 1, 1), 100.0), (dt.date(2026, 1, 2), 99.0))
@@ -740,6 +770,31 @@ def test_sync_only_reads_universe_not_cny_counter(tmp_path):
     assert requested == ["00700.HK"], f"人民币柜台不该被请求: {requested}"
 
 
+def test_sync_include_cny_counter_matches_daily_universe(tmp_path):
+    """🔴 日K按偏好含人民币柜台时, 因子必须同口径透传 include_cny_counter。
+
+    否则 CNY 标的有日K却永远没有因子, coverage 永远 uncovered, enriched 逐轮
+    拒算 —— universe 分叉是静默的数据缺口。
+    """
+    repo = KlineRepository(DataStore(tmp_path))
+    _seed_instruments(tmp_path, ["09988.HK"])
+    out = tmp_path / HK_INSTRUMENT_RELPATH
+    df = pl.read_parquet(out)
+    df = pl.concat([df, df.with_columns(
+        pl.lit("89988.HK").alias("symbol"), pl.lit(True).alias("is_cny_counter")
+    )])
+    atomic_write_parquet(df, out)
+    _seed_daily(repo, "09988.HK", days=5)
+    _seed_daily(repo, "89988.HK", days=5)
+    client = _FakeDivClient({"09988.HK": [], "89988.HK": []})
+
+    sync_hk.sync_hk_adj_factor(repo, client=client, include_cny_counter=True)
+
+    requested = [re.search(r'SECUCODE="([^"]+)"', c["flt"]).group(1) for c in client.calls]
+    assert requested == ["09988.HK", "89988.HK"]
+    assert _cov(tmp_path).covered == frozenset({"09988.HK", "89988.HK"})
+
+
 def test_hk_factor_store_is_isolated_from_ashare(tmp_path):
     """港股因子落在 adj_factor_hk/all.parquet, 不污染 A 股的 adj_factor/all.parquet。
 
@@ -900,6 +955,35 @@ def test_coverage_marks_symbol_uncovered_when_no_local_daily(tmp_path):
     c = _cov(tmp_path)
     assert c.covered == frozenset({"00700.HK"})
     assert c.uncovered == frozenset({"09988.HK"})
+
+
+def test_sync_marks_unconvertible_symbol_uncovered(tmp_path, caplog):
+    """🔴 回归钉: 分红史拉到但含窗口内无法折算的事件 → uncovered, enriched 拒算。
+
+    旧行为是跳过却仍记 covered: coverage 谎报完整, 前复权静默偏高 (汇丰实测
+    21% 事件被跳)。现在 fail closed —— 宁可拒算也不谎报因子链完整。
+    """
+    repo = KlineRepository(DataStore(tmp_path))
+    _seed_instruments(tmp_path, ["00005.HK", "00700.HK"])
+    _seed_daily(repo, "00005.HK", days=30)
+    _seed_daily(repo, "00700.HK", days=30)
+    client = _FakeDivClient({
+        "00005.HK": [_ev("2026-09-16", "每股派美元0.1元")],  # 无港币等值
+        "00700.HK": [_ev("2026-09-16", "每股派港币5元")],
+    })
+
+    with caplog.at_level(logging.WARNING, logger="app.services.kline_sync_hk"):
+        sync_hk.sync_hk_adj_factor(repo, client=client)
+
+    c = _cov(tmp_path)
+    assert c.covered == frozenset({"00700.HK"})
+    assert c.uncovered == frozenset({"00005.HK"})
+    assert "无法折算" in caplog.text
+
+    uncovered: list[str] = []
+    sync_hk.sync_hk_enriched(repo, uncovered_out=uncovered)
+    assert uncovered == ["00005.HK"]
+    assert _read_enriched(tmp_path)["symbol"].unique().to_list() == ["00700.HK"]
 
 
 def test_enriched_aborts_without_coverage_credential(tmp_path, caplog):
