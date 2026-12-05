@@ -9,8 +9,10 @@
 - purged walk-forward 只在训练窗内进行; 每折训练帧剔除标签锚定日超过 train_end
   的行 (train_frame_for_fold), 最终模型同样只吃锚定日 ≤ train_end 的训练行。
 - 保留窗 (holdout) 只在最终裁决时对最终模型碰一次; CV 与训练永不接触 holdout。
-- 确定性: 固定 seed + num_threads=1 + deterministic/force_row_wise; 超参数是
-  固定基线, P1 不做任何调参 (避免多重检验膨胀)。
+- 确定性: 固定 seed + num_threads=1 + deterministic/force_row_wise。
+- 调参 (n_trials>0): Optuna TPE 只在训练窗 purged CV 上搜索 (嵌套 OOS),
+  基线参数作为首 trial 入队; 全部完成 trial 计入账本, holdout 裁决附
+  DSR (期望最大 Sharpe 按试验次数折减, 口径与 GP 进化一致)。
 - 评估口径与进化一致: 日度截面 rank IC (预测 vs 前向收益) 的均值/IR,
   holdout 附 Newey-West t (lag=horizon)。这是初筛口径, 不是策略收益 Sharpe。
 """
@@ -27,6 +29,7 @@ from typing import Any
 
 import lightgbm as lgb
 import numpy as np
+import optuna
 import polars as pl
 
 from app.backtest.evolution_runtime import (
@@ -45,7 +48,12 @@ from app.backtest.ml_features import (
     train_frame_for_fold,
     train_holdout_split,
 )
-from app.backtest.stats_v2 import newey_west_t, normal_two_sided_p
+from app.backtest.stats_v2 import (
+    deflated_sharpe_psr,
+    expected_max_sharpe,
+    newey_west_t,
+    normal_two_sided_p,
+)
 from app.factors.registry import missing_factor_ids
 
 logger = logging.getLogger(__name__)
@@ -53,7 +61,11 @@ logger = logging.getLogger(__name__)
 ProgressCallback = Callable[[dict], None]
 CancelCheck = Any  # threading.Event / mp.Event 或返回 bool 的可调用
 
-ML_TRAIN_ALGORITHM_VERSION = "ml-train-v1"
+ML_TRAIN_ALGORITHM_VERSION = "ml-train-v2"
+
+# 调参预算: n_trials 上限 + 搜索时长上限 (超时截断搜索, 任务不废)。
+MAX_TUNE_TRIALS = 64
+TUNE_TIMEOUT_S = 900
 
 N_ESTIMATORS = 200
 MIN_CV_TRAIN_BARS = 40
@@ -77,6 +89,19 @@ _BASE_LGB_PARAMS: dict[str, Any] = {
     "deterministic": True,
     "force_row_wise": True,
 }
+
+# 搜索空间只覆盖 6 个浅树强正则邻域维度; num_boost_round 固定 N_ESTIMATORS
+# 不进搜索 (控制预算、保持模型工件契约稳定)。
+_TUNE_KEYS = (
+    "num_leaves",
+    "learning_rate",
+    "min_data_in_leaf",
+    "feature_fraction",
+    "bagging_fraction",
+    "lambda_l2",
+)
+
+optuna.logging.set_verbosity(optuna.logging.WARNING)
 
 
 class MLTrainRuntimeCancelledError(RuntimeError):
@@ -184,6 +209,7 @@ def run_ml_train_runtime(
     test_bars = _int_param(request, "test_bars", 20, 5, 60)
     max_symbols = _int_param(request, "max_symbols", 600, 50, 2000)
     seed = _int_param(request, "seed", 20261205, 0, 2**31 - 1)
+    n_trials = _int_param(request, "n_trials", 0, 0, MAX_TUNE_TRIALS)
     params = {**_BASE_LGB_PARAMS, "seed": seed}
     rng = random.Random(seed)
     fwd_col = f"_fwd_{horizon}d"
@@ -267,46 +293,139 @@ def run_ml_train_runtime(
         train_bars=cv_train_bars,
         test_bars=test_bars,
     )
-    cv_records: list[dict] = []
-    for index, fold in enumerate(folds):
-        _raise_if_cancelled(cancel_check)
-        train_frame = train_frame_for_fold(
-            train_frame_all, fold, horizon=horizon
-        ).filter(pl.col(label_col).is_not_null())
-        if train_frame.height < MIN_TRAIN_ROWS:
-            raise ValueError(
-                f"折 {index + 1} 训练样本不足 ({train_frame.height} < {MIN_TRAIN_ROWS})"
+    def _run_cv(
+        lgb_params: Mapping[str, Any], *, emit_progress: bool
+    ) -> tuple[list[dict], float]:
+        """在既有 purged CV 全部折上评估一组参数; 只碰训练窗。"""
+        records: list[dict] = []
+        for index, fold in enumerate(folds):
+            _raise_if_cancelled(cancel_check)
+            train_frame = train_frame_for_fold(
+                train_frame_all, fold, horizon=horizon
+            ).filter(pl.col(label_col).is_not_null())
+            if train_frame.height < MIN_TRAIN_ROWS:
+                raise ValueError(
+                    f"折 {index + 1} 训练样本不足 ({train_frame.height} < {MIN_TRAIN_ROWS})"
+                )
+            booster = _train_booster(train_frame, factor_names, label_col, lgb_params)
+            test_dates = [date.fromisoformat(value) for value in fold.test_labels]
+            test_frame = train_frame_all.filter(
+                pl.col("date").is_in(test_dates) & pl.col(fwd_col).is_not_null()
             )
-        booster = _train_booster(train_frame, factor_names, label_col, params)
-        test_dates = [date.fromisoformat(value) for value in fold.test_labels]
-        test_frame = train_frame_all.filter(
-            pl.col("date").is_in(test_dates) & pl.col(fwd_col).is_not_null()
+            ics = _predict_daily_ic(booster, test_frame, factor_names, fwd_col)
+            summary = (
+                _ic_summary(ics)
+                if len(ics) >= MIN_IC_DAYS
+                else {**_ic_summary([]), "degenerate": True}
+            )
+            records.append({
+                "fold": index,
+                "train_start": fold.train_start,
+                "train_end": fold.train_end,
+                "test_start": fold.test_start,
+                "test_end": fold.test_end,
+                "n_train_rows": train_frame.height,
+                "n_test_rows": test_frame.height,
+                **summary,
+            })
+            if emit_progress:
+                _emit({
+                    "phase": "cv",
+                    "label": f"purged CV 折 {index + 1}/{len(folds)}",
+                    "done": index + 1,
+                    "total": len(folds),
+                })
+        ic_mean = _finite(
+            sum(record["ic_mean"] for record in records) / len(records)
         )
-        ics = _predict_daily_ic(booster, test_frame, factor_names, fwd_col)
-        summary = (
-            _ic_summary(ics)
-            if len(ics) >= MIN_IC_DAYS
-            else {**_ic_summary([]), "degenerate": True}
+        return records, ic_mean
+
+    tuning: dict[str, Any] | None = None
+    trial_irs: list[float] = []
+    if n_trials > 0:
+        # 嵌套 OOS: 选择循环 (Optuna) 完整嵌套在训练窗 purged CV 内, holdout 零接触。
+        study = optuna.create_study(
+            direction="maximize", sampler=optuna.samplers.TPESampler(seed=seed)
         )
-        cv_records.append({
-            "fold": index,
-            "train_start": fold.train_start,
-            "train_end": fold.train_end,
-            "test_start": fold.test_start,
-            "test_end": fold.test_end,
-            "n_train_rows": train_frame.height,
-            "n_test_rows": test_frame.height,
-            **summary,
-        })
+        # 基线作为首 trial 入队: 搜索结果在 CV 口径下不劣于固定基线, 且计入账本。
+        study.enqueue_trial({key: _BASE_LGB_PARAMS[key] for key in _TUNE_KEYS})
+
+        def _objective(trial: optuna.Trial) -> float:
+            _raise_if_cancelled(cancel_check)
+            suggested = {
+                "num_leaves": trial.suggest_int("num_leaves", 15, 63),
+                "learning_rate": trial.suggest_float("learning_rate", 0.01, 0.2, log=True),
+                "min_data_in_leaf": trial.suggest_int("min_data_in_leaf", 50, 300),
+                "feature_fraction": trial.suggest_float("feature_fraction", 0.6, 1.0),
+                "bagging_fraction": trial.suggest_float("bagging_fraction", 0.6, 1.0),
+                "lambda_l2": trial.suggest_float("lambda_l2", 0.1, 10.0, log=True),
+            }
+            records, ic_mean = _run_cv({**params, **suggested}, emit_progress=False)
+            trial.set_user_attr("cv_records", records)
+            trial.set_user_attr(
+                "cv_ir_mean",
+                _finite(sum(record["ir"] for record in records) / len(records)),
+            )
+            _emit({
+                "phase": "tune",
+                "label": f"调参 trial {trial.number + 1}/{n_trials + 1}: CV IC {ic_mean}",
+                "done": trial.number + 1,
+                "total": n_trials + 1,
+            })
+            return ic_mean
+
         _emit({
-            "phase": "cv",
-            "label": f"purged CV 折 {index + 1}/{len(folds)}",
-            "done": index + 1,
-            "total": len(folds),
+            "phase": "tune",
+            "label": f"Optuna 调参 (预算 {n_trials + 1} trials, 含基线)",
+            "done": 0,
+            "total": n_trials + 1,
         })
-    cv_ic_mean = _finite(
-        sum(record["ic_mean"] for record in cv_records) / len(cv_records)
-    )
+        study.optimize(_objective, n_trials=n_trials + 1, timeout=TUNE_TIMEOUT_S)
+        completed = [
+            trial for trial in study.trials
+            if trial.state == optuna.trial.TrialState.COMPLETE
+        ]
+        if completed:
+            best = study.best_trial
+            best_params = dict(best.params)
+            best_number = best.number
+            cv_records = best.user_attrs["cv_records"]
+            cv_ic_mean = _finite(best.value)
+            ledger = [
+                {
+                    "number": trial.number,
+                    "params": dict(trial.params),
+                    "cv_ic_mean": _finite(trial.value),
+                    "cv_ir_mean": trial.user_attrs["cv_ir_mean"],
+                }
+                for trial in completed
+            ]
+        else:
+            # 超时截断发生在首个 trial 之前: 兜底完成基线评估, 任务不废 (仍计 1 次试验)。
+            best_params = {key: _BASE_LGB_PARAMS[key] for key in _TUNE_KEYS}
+            best_number = 0
+            cv_records, cv_ic_mean = _run_cv(params, emit_progress=True)
+            ledger = [{
+                "number": 0,
+                "params": dict(best_params),
+                "cv_ic_mean": cv_ic_mean,
+                "cv_ir_mean": _finite(
+                    sum(record["ir"] for record in cv_records) / len(cv_records)
+                ),
+            }]
+        params = {**params, **best_params}
+        tuning = {
+            "n_trials_requested": n_trials,
+            "trials_total": len(ledger),
+            "timed_out": len(ledger) < n_trials + 1,
+            "best_trial": best_number,
+            "best_params": best_params,
+            "best_cv_ic_mean": cv_ic_mean,
+            "trials": ledger,
+        }
+        trial_irs = [entry["cv_ir_mean"] or 0.0 for entry in ledger]
+    else:
+        cv_records, cv_ic_mean = _run_cv(params, emit_progress=True)
 
     # ------------------------------------------------------ 最终模型 (锚定日 ≤ train_end)
     _raise_if_cancelled(cancel_check)
@@ -344,6 +463,34 @@ def run_ml_train_runtime(
     holdout["newey_west_p"] = _finite(
         normal_two_sided_p(nw_t) if nw_t is not None else None
     )
+
+    # DSR: 期望最大 Sharpe 按全部试验次数折减 (含基线); 方差用训练窗 CV IR 的
+    # 全体试验方差, skew/kurt 从 holdout IC 序列计算 —— 与 GP 进化同一口径。
+    arr = np.asarray(holdout_ics)
+    skew = kurt = None
+    if arr.size >= 5 and float(arr.std()) > 1e-12:
+        standardized = (arr - arr.mean()) / arr.std()
+        skew = float((standardized**3).mean())
+        kurt = float((standardized**4).mean())
+    trials_total = tuning["trials_total"] if tuning else 1
+    var_ir = 0.0
+    if len(trial_irs) > 1:
+        mean_ir = sum(trial_irs) / len(trial_irs)
+        var_ir = max(
+            0.0, sum(value * value for value in trial_irs) / len(trial_irs) - mean_ir**2
+        )
+    em_sharpe = expected_max_sharpe(trials_total, var_ir)
+    holdout["skew"] = _finite(skew)
+    holdout["kurt"] = _finite(kurt)
+    holdout["trials_total"] = trials_total
+    holdout["expected_max_sharpe"] = _finite(em_sharpe)
+    holdout["dsr"] = _finite(deflated_sharpe_psr(
+        holdout["ir"],
+        holdout["n_days"],
+        skewness=skew,
+        kurtosis=kurt,
+        expected_max_sharpe=em_sharpe,
+    ))
 
     gains = booster.feature_importance(importance_type="gain")
     gain_total = float(gains.sum())
@@ -388,6 +535,7 @@ def run_ml_train_runtime(
             "test_bars": test_bars,
             "max_symbols": max_symbols,
             "seed": seed,
+            "n_trials": n_trials,
         },
         "panel": {
             "n_symbols": n_symbols,
@@ -412,6 +560,8 @@ def run_ml_train_runtime(
         "model": model_info,
         "elapsed_ms": int((time.perf_counter() - t0) * 1000),
     }
+    if tuning is not None:
+        result["tuning"] = tuning
     _emit({
         "phase": "complete",
         "label": (

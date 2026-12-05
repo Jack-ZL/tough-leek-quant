@@ -24,6 +24,7 @@ import {
 	type MlPredictStartPayload,
 	type MlTrainRun,
 	type MlTrainStartPayload,
+	type MlTrainTuneParams,
 } from '@/lib/api'
 import { QK } from '@/lib/queryKeys'
 import { selectableDefinitions, definitionOptionLabel } from '@/lib/definitionOptions'
@@ -51,6 +52,7 @@ interface Draft {
 	start: string
 	end: string
 	seed: string
+	nTrials: number
 	force: boolean
 }
 
@@ -64,8 +66,19 @@ const DEFAULT_DRAFT: Draft = {
 	start: '',
 	end: '',
 	seed: '',
+	nTrials: 0,
 	force: false,
 }
+
+/** Optuna 6 个搜索维度的展示元信息 (顺序与后端账本一致) */
+const TUNE_PARAM_META: Array<{ key: keyof MlTrainTuneParams; label: string; digits: number }> = [
+	{ key: 'num_leaves', label: '叶数', digits: 0 },
+	{ key: 'learning_rate', label: '学习率', digits: 4 },
+	{ key: 'min_data_in_leaf', label: '叶最小样本', digits: 0 },
+	{ key: 'feature_fraction', label: '特征采样', digits: 2 },
+	{ key: 'bagging_fraction', label: '行采样', digits: 2 },
+	{ key: 'lambda_l2', label: 'L2', digits: 2 },
+]
 
 const DRAFT_KEY = 'ml_train_workbench_draft_v1'
 
@@ -326,6 +339,7 @@ export function MLTrainWorkbench() {
 			train_bars: draft.trainBars,
 			test_bars: draft.testBars,
 			max_symbols: draft.maxSymbols,
+			n_trials: draft.nTrials,
 			force: draft.force,
 		}
 		if (draft.start) payload.start = draft.start
@@ -335,6 +349,7 @@ export function MLTrainWorkbench() {
 	}
 
 	const result = run?.result ?? null
+	const tuning = result?.tuning ?? null
 	const progress = run?.progress ?? null
 	const percent = progress && progress.total
 		? Math.round(((progress.done ?? 0) / progress.total) * 100)
@@ -415,6 +430,11 @@ export function MLTrainWorkbench() {
 						<input type="number" min={5} max={60} className={INPUT} value={draft.testBars}
 							onChange={e => setDraft({ ...draft, testBars: Number(e.target.value) })} />
 					</label>
+					<label title="Optuna 只在训练窗 purged CV 内搜索 (嵌套 OOS), 保留窗不参与调参; 全部 trials (含基线) 计入 DSR 折减">
+						<span className={LABEL}>调参试验数 (0=基线)</span>
+						<input type="number" min={0} max={64} className={INPUT} value={draft.nTrials}
+							onChange={e => setDraft({ ...draft, nTrials: Number(e.target.value) })} />
+					</label>
 					<label>
 						<span className={LABEL}>随机种子 (可选)</span>
 						<input type="text" inputMode="numeric" placeholder="留空随机" className={INPUT} value={draft.seed}
@@ -430,6 +450,11 @@ export function MLTrainWorkbench() {
 						<input type="date" className={INPUT} value={draft.end}
 							onChange={e => setDraft({ ...draft, end: e.target.value })} />
 					</label>
+					{draft.nTrials > 0 && (
+						<p className="col-span-2 text-[9px] leading-4 text-muted">
+							Optuna 只在训练窗 CV 内搜索，保留窗不参与调参；共 {draft.nTrials + 1} 次试验 (含基线) 全部计入保留窗 DSR 折减，trials 越多折减越重。
+						</p>
+					)}
 					<label className="col-span-2 flex items-center gap-1.5 text-[10px] text-secondary">
 						<input type="checkbox" className="h-3 w-3 accent-accent" checked={draft.force}
 							onChange={e => setDraft({ ...draft, force: e.target.checked })} />
@@ -593,16 +618,60 @@ export function MLTrainWorkbench() {
 						<div>
 							<div className="mb-1.5 flex items-center gap-2 text-[10px] font-semibold text-secondary">
 								保留窗裁决
-								<span className="font-normal text-muted">一次性样本外 · NW-t 稳健显著性</span>
+								<span className="font-normal text-muted">一次性样本外 · NW-t 稳健显著性 · DSR 按全部试验次数折减 (IC-IR 口径)</span>
 							</div>
-							<div className="grid grid-cols-2 gap-2 sm:grid-cols-5">
+							<div className="grid grid-cols-2 gap-2 sm:grid-cols-6">
 								<Stat label="IC 均值" value={formatNumber(result.holdout.ic_mean, 4)} sub={`IC 波动 ${formatNumber(result.holdout.ic_std, 4)}`} />
 								<Stat label="IR" value={formatNumber(result.holdout.ir, 2)} />
 								<Stat label="NW-t" value={formatNumber(result.holdout.newey_west_t, 2)} />
 								<Stat label="p 值" value={formatNumber(result.holdout.newey_west_p, 4)} />
+								<Stat label="DSR" value={formatNumber(result.holdout.dsr, 3)} sub={`trials ${result.holdout.trials_total ?? '—'} · EM ${formatNumber(result.holdout.expected_max_sharpe, 2)}`} />
 								<Stat label="覆盖率" value={formatPct(result.holdout.coverage)} sub={`${result.holdout.n_days} 日 · ${result.holdout.n_rows} 行`} />
 							</div>
 						</div>
+
+						{/* Optuna 调参 (仅 n_trials>0): 嵌套 OOS, 全 trials 账本 */}
+						{tuning && (
+							<div>
+								<div className="mb-1.5 flex items-center gap-2 text-[10px] font-semibold text-secondary">
+									Optuna 调参
+									<span className="font-normal text-muted">
+										训练窗内嵌套 OOS · {tuning.trials_total}/{tuning.n_trials_requested + 1} trials (含基线) · 最优 #{tuning.best_trial} · CV IC {formatNumber(tuning.best_cv_ic_mean, 4)}
+									</span>
+									{tuning.timed_out && (
+										<span className="rounded-btn bg-amber-400/10 px-1.5 py-0.5 text-[9px] font-normal text-amber-500" title="搜索超时被截断, 已完成 trials 仍全部计入 DSR 折减">超时截断</span>
+									)}
+								</div>
+								<div className="mb-1.5 flex flex-wrap gap-1.5">
+									{TUNE_PARAM_META.map(meta => (
+										<span key={meta.key} className="rounded-btn border border-border bg-base/30 px-1.5 py-0.5 font-mono text-[9px] text-secondary">
+											{meta.label} {formatNumber(tuning.best_params[meta.key], meta.digits)}
+										</span>
+									))}
+								</div>
+								<div className="overflow-x-auto rounded-card border border-border">
+									<div className="min-w-[720px]">
+										<div className="grid grid-cols-[40px_repeat(6,minmax(60px,1fr))_repeat(2,minmax(64px,1fr))] border-b border-border bg-base/50 px-2 py-1.5 text-[9px] font-medium text-muted">
+											<span>trial</span>
+											{TUNE_PARAM_META.map(meta => <span key={meta.key}>{meta.label}</span>)}
+											<span>CV IC</span><span>CV IR</span>
+										</div>
+										{tuning.trials.map(trial => (
+											<div key={trial.number}
+												title={trial.number === tuning.best_trial ? '最优 trial (下方 CV 各折即此参数的折记录)' : undefined}
+												className={`grid grid-cols-[40px_repeat(6,minmax(60px,1fr))_repeat(2,minmax(64px,1fr))] border-b border-border/50 px-2 py-1 text-[10px] last:border-b-0 ${trial.number === tuning.best_trial ? 'bg-accent/[0.06] text-foreground' : 'text-secondary'}`}>
+												<span className="font-mono">{trial.number}</span>
+												{TUNE_PARAM_META.map(meta => (
+													<span key={meta.key} className="font-mono text-[9px]">{formatNumber(trial.params[meta.key], meta.digits)}</span>
+												))}
+												<span className="font-mono text-foreground">{formatNumber(trial.cv_ic_mean, 4)}</span>
+												<span className="font-mono">{formatNumber(trial.cv_ir_mean, 2)}</span>
+											</div>
+										))}
+									</div>
+								</div>
+							</div>
+						)}
 
 						{/* CV 各折 */}
 						<div>

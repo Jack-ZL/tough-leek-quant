@@ -3296,6 +3296,8 @@ export interface MlTrainStartPayload {
 	test_bars?: number
 	max_symbols?: number
 	seed?: number
+	/** 0 = 固定基线; >0 启用训练窗内 Optuna 搜索 (上限 64), 全 trials 计入 DSR 折减 */
+	n_trials?: number
 	force?: boolean
 }
 
@@ -3334,6 +3336,34 @@ export interface MlTrainCvInfo {
 	folds: MlTrainFold[]
 }
 
+/** Optuna 搜索的 6 个超参维度 (与后端 _TUNE_KEYS 一致) */
+export interface MlTrainTuneParams {
+	num_leaves: number
+	learning_rate: number
+	min_data_in_leaf: number
+	feature_fraction: number
+	bagging_fraction: number
+	lambda_l2: number
+}
+
+export interface MlTrainTrial {
+	number: number
+	params: MlTrainTuneParams
+	cv_ic_mean: number | null
+	cv_ir_mean: number | null
+}
+
+/** 调参账本 (仅 n_trials>0): 基线作为首 trial 计入, DSR 按全部试验折减 */
+export interface MlTrainTuningInfo {
+	n_trials_requested: number
+	trials_total: number
+	timed_out: boolean
+	best_trial: number
+	best_params: MlTrainTuneParams
+	best_cv_ic_mean: number | null
+	trials: MlTrainTrial[]
+}
+
 export interface MlTrainHoldoutStats {
 	ic_mean: number | null
 	ic_std: number | null
@@ -3343,6 +3373,12 @@ export interface MlTrainHoldoutStats {
 	coverage: number | null
 	newey_west_t: number | null
 	newey_west_p: number | null
+	// ml-train-v2 新增 (旧 run 无这些字段); n_trials=0 时 trials_total=1、EM=0 (DSR 退化为 PSR)
+	skew?: number | null
+	kurt?: number | null
+	trials_total?: number
+	expected_max_sharpe?: number | null
+	dsr?: number | null
 }
 
 export interface MlTrainFeatureImportance {
@@ -3364,6 +3400,7 @@ export interface MlTrainResult {
 	panel: MlTrainPanelInfo
 	cv: MlTrainCvInfo
 	holdout: MlTrainHoldoutStats
+	tuning?: MlTrainTuningInfo | null
 	feature_importance: MlTrainFeatureImportance[]
 	model: MlTrainModelInfo
 	elapsed_ms: number
@@ -3391,6 +3428,8 @@ export interface MlTrainRun {
 	panel?: MlTrainPanelInfo | null
 	cv?: { n_folds: number; ic_mean: number | null } | null
 	holdout?: MlTrainHoldoutStats | null
+	/** 列表投影只有摘要; trials 明细在 full 详情 result.tuning */
+	tuning?: { trials_total: number; best_cv_ic_mean: number | null; timed_out: boolean } | null
 	elapsed_ms?: number | null
 	result?: MlTrainResult | null
 }

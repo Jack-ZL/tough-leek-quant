@@ -74,6 +74,8 @@ class MLTrainStartRequest(BaseModel):
     test_bars: int = Field(default=20, ge=5, le=60)
     max_symbols: int = Field(default=600, ge=50, le=2000)
     seed: int | None = Field(default=None, ge=0, le=2**31 - 1)
+    # 0 = 固定基线 (不调参); >0 启用训练窗内 Optuna 搜索, 全 trials 计入 DSR 折减。
+    n_trials: int = Field(default=0, ge=0, le=64)
     force: bool = False
 
     @field_validator("symbols")
@@ -129,6 +131,14 @@ def _project_run(store: Any, manifest: Mapping[str, Any], *, full: bool = False)
             if isinstance(cv, Mapping):
                 projected["cv"] = {"n_folds": cv.get("n_folds"), "ic_mean": cv.get("ic_mean")}
                 projected["holdout"] = summary.get("holdout")
+            # 调参摘要投影: trials 明细只在 full 详情返回。
+            tuning = summary.get("tuning")
+            if isinstance(tuning, Mapping):
+                projected["tuning"] = {
+                    "trials_total": tuning.get("trials_total"),
+                    "best_cv_ic_mean": tuning.get("best_cv_ic_mean"),
+                    "timed_out": tuning.get("timed_out"),
+                }
             if isinstance(summary.get("train"), Mapping):
                 projected["train"] = summary.get("train")
             # 监控 summary 投影: 模型数 / 状态迁移 / 失败数 (items 明细只在 full 详情)。

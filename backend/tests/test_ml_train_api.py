@@ -52,7 +52,7 @@ def _write_enriched(data_dir: Path, count: int, first: date = date(2020, 1, 1)) 
 def _summary() -> dict:
     return {
         "status": "succeeded",
-        "algorithm_version": "ml-train-v1",
+        "algorithm_version": "ml-train-v2",
         "panel": {"n_symbols": 100, "n_days": 300},
         "cv": {"n_folds": 2, "ic_mean": 0.03, "folds": []},
         "holdout": {"ic_mean": 0.02, "ir": 0.5, "n_days": 58},
@@ -129,6 +129,46 @@ class TestMLTrainApi:
             "/api/ml/runs", json={**_BODY, "horizon": 21}
         ).status_code == 422
 
+    def test_n_trials_bounds_422(self, tmp_path):
+        client = _client(tmp_path)
+        assert client.post(
+            "/api/ml/runs", json={**_BODY, "n_trials": -1}
+        ).status_code == 422
+        assert client.post(
+            "/api/ml/runs", json={**_BODY, "n_trials": 65}
+        ).status_code == 422
+
+    def test_n_trials_changes_run_signature(self, tmp_path):
+        client = _client(tmp_path, _summary())
+        first = client.post("/api/ml/runs", json=_BODY).json()["run_id"]
+        second = client.post(
+            "/api/ml/runs", json={**_BODY, "n_trials": 4}
+        ).json()["run_id"]
+        store = client.app.state.ml_train_manager.store
+        assert store.get(first)["run_signature"] != store.get(second)["run_signature"]
+
+    def test_tuning_projection_summary_only(self, tmp_path):
+        summary = {
+            **_summary(),
+            "tuning": {
+                "n_trials_requested": 4,
+                "trials_total": 5,
+                "timed_out": False,
+                "best_trial": 2,
+                "best_params": {"num_leaves": 31},
+                "best_cv_ic_mean": 0.04,
+                "trials": [{"number": 0, "params": {}, "cv_ic_mean": 0.03}],
+            },
+        }
+        client = _client(tmp_path, summary)
+        body = client.post("/api/ml/runs", json={**_BODY, "n_trials": 4}).json()
+        assert body["tuning"] == {
+            "trials_total": 5, "best_cv_ic_mean": 0.04, "timed_out": False,
+        }
+        detail = client.get(f"/api/ml/runs/{body['run_id']}").json()
+        assert len(detail["result"]["tuning"]["trials"]) == 1
+        assert detail["result"]["tuning"]["best_params"] == {"num_leaves": 31}
+
     def test_list_and_get_run(self, tmp_path):
         client = _client(tmp_path, _summary())
         run_id = client.post("/api/ml/runs", json=_BODY).json()["run_id"]
@@ -138,7 +178,7 @@ class TestMLTrainApi:
         detail = client.get(f"/api/ml/runs/{run_id}")
         assert detail.status_code == 200
         result = detail.json()["result"]
-        assert result["algorithm_version"] == "ml-train-v1"
+        assert result["algorithm_version"] == "ml-train-v2"
         assert "feature_importance" in result
 
     def test_get_missing_404(self, tmp_path):

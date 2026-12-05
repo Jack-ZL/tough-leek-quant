@@ -52,6 +52,8 @@ dependencies = [
     "dingtalk-stream>=0.10.0",
     # ML 模型工场: 截面排序 GBDT 基线 (macOS wheel 需要 brew install libomp)
     "lightgbm>=4.5,<5",
+    # ML 模型工场: 训练窗内 purged CV 调参 (TPE), 全 trials 计入 DSR 折减
+    "optuna>=4,<5",
 ]
 
 [project.optional-dependencies]

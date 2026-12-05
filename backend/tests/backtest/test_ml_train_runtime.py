@@ -14,11 +14,13 @@ import numpy as np
 import polars as pl
 import pytest
 
+from app.backtest import ml_train_runtime as ml_train_module
 from app.backtest.ml_train_runtime import (
     N_ESTIMATORS,
     MLTrainRuntimeCancelledError,
     run_ml_train_runtime,
 )
+from app.backtest.stats_v2 import deflated_sharpe_psr
 from app.backtest.worker import make_worker_task
 
 FACTORS = ["change_pct", "momentum_20d"]
@@ -90,7 +92,7 @@ class TestMLTrainRuntime:
             tmp_path, _panel(), _request(), progress_cb=messages.append
         )
         assert result["status"] == "succeeded"
-        assert result["algorithm_version"] == "ml-train-v1"
+        assert result["algorithm_version"] == "ml-train-v2"
         assert result["cv"]["n_folds"] >= 1
         assert result["holdout"]["n_days"] >= 20
         assert 0.0 <= result["holdout"]["coverage"] <= 1.0
@@ -151,6 +153,87 @@ class TestMLTrainRuntime:
         result = _run(tmp_path, _panel(), _request(run_id=""))
         assert result["model"]["path"] is None
         assert not (tmp_path / "research").exists()
+
+
+class TestMLTrainTuning:
+    """Optuna 调参 + 全 trials DSR + 嵌套 OOS (合成面板)。"""
+
+    def test_tuning_happy_path(self, tmp_path):
+        result = _run(tmp_path, _panel(), _request(n_trials=4))
+        assert result["status"] == "succeeded"
+        tuning = result["tuning"]
+        assert tuning["n_trials_requested"] == 4
+        assert tuning["trials_total"] == 5  # 含基线首 trial
+        assert tuning["timed_out"] is False
+        assert len(tuning["trials"]) == 5
+        baseline = tuning["trials"][0]
+        assert baseline["number"] == 0
+        assert tuning["best_cv_ic_mean"] >= baseline["cv_ic_mean"]
+        assert set(tuning["best_params"]) == {
+            "num_leaves", "learning_rate", "min_data_in_leaf",
+            "feature_fraction", "bagging_fraction", "lambda_l2",
+        }
+        assert result["cv"]["ic_mean"] == tuning["best_cv_ic_mean"]
+        holdout = result["holdout"]
+        assert holdout["trials_total"] == 5
+        assert holdout["dsr"] is not None and 0.0 <= holdout["dsr"] <= 1.0
+        json.dumps(result)
+        assert (tmp_path / result["model"]["path"]).is_file()
+        assert result["request"]["n_trials"] == 4
+
+    def test_tuning_nested_oos_no_holdout_leak(self, tmp_path):
+        result = _run(tmp_path, _panel(), _request(n_trials=3))
+        panel_info = result["panel"]
+        assert panel_info["train_end"] < panel_info["holdout_start"]
+        for fold in result["cv"]["folds"]:
+            assert fold["train_end"] <= panel_info["train_end"]
+            assert fold["test_end"] <= panel_info["train_end"]
+
+    def test_tuning_deterministic_same_seed(self, tmp_path):
+        panel = _panel()
+        first = _run(tmp_path, panel, _request(n_trials=3))
+        second = _run(tmp_path, panel, _request(n_trials=3))
+        assert first["tuning"] == second["tuning"]
+        assert first["holdout"] == second["holdout"]
+
+    def test_tuning_cancel_before_start(self, tmp_path):
+        event = threading.Event()
+        event.set()
+        with pytest.raises(MLTrainRuntimeCancelledError):
+            _run(tmp_path, _panel(), _request(n_trials=3), cancel_check=event)
+
+    def test_tuning_timeout_truncates_not_fails(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(ml_train_module, "TUNE_TIMEOUT_S", 0.001)
+        result = _run(tmp_path, _panel(), _request(n_trials=4))
+        assert result["status"] == "succeeded"
+        tuning = result["tuning"]
+        assert tuning["timed_out"] is True
+        assert 1 <= tuning["trials_total"] < 5  # 至少完成基线 trial
+        assert result["holdout"]["trials_total"] == tuning["trials_total"]
+
+    def test_baseline_path_unchanged(self, tmp_path):
+        result = _run(tmp_path, _panel(), _request())
+        assert "tuning" not in result
+        assert result["request"]["n_trials"] == 0
+        holdout = result["holdout"]
+        assert holdout["trials_total"] == 1
+        assert holdout["expected_max_sharpe"] == 0.0
+        assert holdout["dsr"] is not None  # 单次试验 DSR 退化为 PSR
+
+    def test_dsr_deflation_direction(self, tmp_path):
+        result = _run(tmp_path, _panel(), _request(n_trials=3))
+        holdout = result["holdout"]
+        assert holdout["expected_max_sharpe"] > 0.0
+        psr = deflated_sharpe_psr(
+            holdout["ir"], holdout["n_days"],
+            skewness=holdout["skew"], kurtosis=holdout["kurt"],
+            expected_max_sharpe=0.0,
+        )
+        assert holdout["dsr"] <= psr + 1e-9
+
+    def test_n_trials_out_of_bounds_fail_closed(self, tmp_path):
+        with pytest.raises(ValueError, match="n_trials"):
+            _run(tmp_path, _panel(), _request(n_trials=65))
 
 
 class TestMLTrainWorkerTask:
