@@ -17,8 +17,10 @@ import anyio
 import polars as pl
 
 from app.db_safe import is_valid_ext_ident
+from app.market import is_valid_symbol
 from app.market_time import cn_now, cn_today
 from app.services.fs_utils import atomic_write_parquet, atomic_write_text
+from app.services.instrument_sync_hk import HK_INSTRUMENT_RELPATH
 
 logger = logging.getLogger(__name__)
 
@@ -686,8 +688,9 @@ _POLARS_TYPE_MAP = {
     "Categorical": "string",
 }
 
-_CODE_PAT = re.compile(r"^\d{6}$")
-_SYMBOL_PAT = re.compile(r"^\d{6}\.[A-Z]{2}$")
+# 裸代码候选: 6 位 = A 股/ETF, 5 位 = 港股。按代码长度收编 (数据驱动),
+# 不做市场字面量分支; 具体市场归属与歧义裁决在 normalize_symbol 里 fail-closed。
+_CODE_PAT = re.compile(r"^\d{5,6}$")
 
 
 def infer_fields_from_df(df: pl.DataFrame) -> list[dict]:
@@ -713,7 +716,7 @@ def detect_symbol_candidates(df: pl.DataFrame) -> tuple[list[str], list[str]]:
         if len(col_data) == 0:
             continue
         sample = col_data.head(200).to_list()
-        sym_hits = sum(1 for v in sample if _SYMBOL_PAT.match(str(v).strip()))
+        sym_hits = sum(1 for v in sample if is_valid_symbol(str(v).strip()))
         code_hits = sum(1 for v in sample if _CODE_PAT.match(str(v).strip()))
         total = len(sample)
         if total > 0:
@@ -726,22 +729,47 @@ def detect_symbol_candidates(df: pl.DataFrame) -> tuple[list[str], list[str]]:
 
 
 def build_code_lookup(data_dir: Path) -> dict[str, str]:
-    """从 instruments 维表构建 code → symbol 映射。"""
-    path = data_dir / "instruments" / "instruments.parquet"
-    if not path.exists():
-        return {}
-    try:
-        df = pl.read_parquet(path, glob=False, columns=["code", "symbol"])
-        return dict(zip(df["code"].to_list(), df["symbol"].to_list()))
-    except Exception:
-        return {}
+    """从 A 股 instruments 与港股 instruments_hk 维表构建 code → symbol 映射。
+
+    与自选导入链 (watchlist_ocr.pipeline.build_instrument_lookups) 同口径:
+    6 位 = A 股/ETF, 5 位 = 港股, 按代码长度收编, 不做市场字面量分支。
+    任一维表缺失/损坏时保留另一市场的映射 (fail-soft, 不阻断导入)。
+    """
+    lookup: dict[str, str] = {}
+    for path in (
+        data_dir / "instruments" / "instruments.parquet",
+        data_dir / HK_INSTRUMENT_RELPATH,
+    ):
+        if not path.exists():
+            continue
+        try:
+            df = pl.read_parquet(path, glob=False)
+            if "code" not in df.columns or "symbol" not in df.columns:
+                continue
+            for code, symbol in zip(
+                df["code"].cast(pl.Utf8).to_list(),
+                df["symbol"].cast(pl.Utf8).to_list(),
+            ):
+                code = str(code or "").strip()
+                symbol = str(symbol or "").strip()
+                if len(code) in (5, 6) and code.isdigit() and symbol:
+                    lookup.setdefault(code, symbol)
+        except Exception:
+            continue
+    return lookup
 
 
 def normalize_symbol(series: pl.Series, lookup: dict[str, str] | None = None) -> pl.Series:
-    """将 symbol 列标准化为 代码.交易所 格式。
+    """将 symbol 列标准化为 代码.交易所 格式 (A 股 6 位 / 港股 5 位)。
 
-    优先使用 instruments 维表查找 code → symbol，确保 100% 准确。
-    查不到时按规则兜底：6开头 → .SH，其余 → .SZ。
+    优先查 instruments + instruments_hk 维表 (code → symbol), 确保准确。
+    查不到时按代码长度与形态推断, 与自选导入链同口径:
+      - 6 位裸码: 6 开头 → .SH, 其余 → .SZ (A 股兜底, 规则不变)。
+      - 0 开头 5 位裸码: 港币柜台港股 → .HK。
+      - 其余 5 位裸码 (8xxxx 人民币柜台 / 噪音): **不猜**, fail-closed 抛
+        ValueError 带原因, 要求显式 .HK 后缀 —— 静默套一个市场会产出
+        「看起来合理但错误」的归属 (CONTRIBUTING §4)。
+    已含 . 的标准写法原样返回。
     """
     _lookup = lookup or {}
 
@@ -752,16 +780,22 @@ def normalize_symbol(series: pl.Series, lookup: dict[str, str] | None = None) ->
         # 已经是标准格式（含 .），直接返回
         if "." in val:
             return val
-        # 纯6位数字代码 → 优先查维表
+        mapped = _lookup.get(val)
+        if mapped:
+            return mapped
         if len(val) == 6 and val.isdigit():
-            mapped = _lookup.get(val)
-            if mapped:
-                return mapped
-            # 兜底规则
+            # A 股兜底规则 (不变)
             if val.startswith(("6",)):
                 return f"{val}.SH"
-            else:
-                return f"{val}.SZ"
+            return f"{val}.SZ"
+        if len(val) == 5 and val.isdigit():
+            # 0 开头 5 位 = 港币柜台港股; 其余 5 位裸码不猜, 须显式 .HK。
+            if val.startswith("0"):
+                return f"{val}.HK"
+            raise ValueError(
+                f"代码 {val!r} 无法确定市场: 5 位裸码仅 0 开头自动识别为港股, "
+                f"其余请写显式后缀 (如 {val}.HK)"
+            )
         return val
 
     return series.map_elements(_fix_one, return_dtype=pl.Utf8)
