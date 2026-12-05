@@ -15,7 +15,10 @@ from typing import Any
 
 from app.services.watchlist_ocr.pipeline import (
     _CODE_RE,
+    _HK_BARE_RE,
+    _HK_SUFFIXED_RE,
     ImportCandidate,
+    _find_codes,
     build_instrument_lookups,
     extract_codes,
     resolve_candidates,
@@ -60,7 +63,11 @@ def decode_csv_bytes(raw: bytes) -> str:
 
 def _is_code_cell(cell: str) -> bool:
     # 调用方（parse_csv_rows）已 strip 过单元格
-    return bool(_CODE_RE.fullmatch(cell))
+    return bool(
+        _CODE_RE.fullmatch(cell)
+        or _HK_BARE_RE.fullmatch(cell)
+        or _HK_SUFFIXED_RE.fullmatch(cell)
+    )
 
 
 def _pick_name(cells: list[str]) -> str | None:
@@ -77,8 +84,8 @@ def parse_csv_rows(text: str) -> list[tuple[list[str], str | None]]:
     """解析 CSV/TXT 文本为 [(行内代码列表, 名称候选), ...]。
 
     - 自动识别逗号 / Tab 分隔（同花顺/通达信导出常见 Tab）。
-    - 逐行取所有六位数字作为代码候选；无代码行保留给名称兜底（是否输出由
-      import_watchlist_csv 决定：表头等名称命不中主数据的行会被忽略）。
+    - 逐行取所有证券代码（A 股六位 / 港股）作为候选；无代码行保留给名称兜底
+      （是否输出由 import_watchlist_csv 决定：表头等名称命不中主数据的行会被忽略）。
     - 返回列表保持文件行序。
     """
     if not text.strip():
@@ -95,7 +102,7 @@ def parse_csv_rows(text: str) -> list[tuple[list[str], str | None]]:
             continue
         codes: list[str] = []
         for cell in cells:
-            codes.extend(m.group(1) for m in _CODE_RE.finditer(cell))
+            codes.extend(_find_codes(cell))
         rows.append((codes, _pick_name(cells)))
     return rows
 

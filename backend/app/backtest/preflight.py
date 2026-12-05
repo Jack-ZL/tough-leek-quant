@@ -22,6 +22,8 @@ import logging
 from dataclasses import dataclass
 from datetime import date, timedelta
 
+from app.market import is_hk_symbol
+
 logger = logging.getLogger(__name__)
 
 # 支持回测的资产类型 (与 repository.daily_dirname 的映射保持一致)
@@ -99,6 +101,27 @@ def _check_asset_type(asset_type: str | None) -> list[PreflightIssue]:
         "error",
         f"不支持的资产类型: {asset_type!r}",
         f"可选值: {', '.join(sorted(_ASSET_LABELS))}",
+    )]
+
+
+def _check_hk_symbols(symbols: list[str] | None) -> list[PreflightIssue]:
+    """港股标的护栏: 回测引擎当前只读 A股/ETF/指数日K, 港股必须显式拒绝。
+
+    独立于 _check_data 的标的存在性检查 (那个有 _MAX_SYMBOL_CHECK 上限,
+    超限 fail-open 静默跳过): 全市场级请求里混入港股时引擎会静默漏掉它们,
+    用户以为回测覆盖了 —— 能力边界不因标的数量多而豁免, 也不依赖 repo 查询。
+    """
+    if not symbols:
+        return []
+    hk = [s for s in symbols if is_hk_symbol(s)]
+    if not hk:
+        return []
+    shown = ", ".join(hk[:_MAX_LISTED_MISSING])
+    more = f" 等 {len(hk)} 只" if len(hk) > _MAX_LISTED_MISSING else ""
+    return [PreflightIssue(
+        "error",
+        f"回测当前仅支持 A股/ETF/指数, 不支持港股标的: {shown}{more}",
+        "把港股标的 (如 00700.HK) 从回测标的中移除后重试",
     )]
 
 
@@ -262,6 +285,7 @@ def validate_plan(
     issues: list[PreflightIssue] = []
     issues.extend(_check_dates(start, end))
     issues.extend(_check_asset_type(asset_type))
+    issues.extend(_check_hk_symbols(symbols))
     issues.extend(_check_numeric_params(
         fees_pct=fees_pct,
         commission_pct=commission_pct,

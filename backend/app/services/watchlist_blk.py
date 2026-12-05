@@ -39,6 +39,9 @@ _TOKEN_SPLIT_RE = re.compile(r"[\s,|;\t]+")
 # 带市场字母前缀的写法（sh600000 / SZ000001），同花顺与东财导出常见。
 _PREFIXED_RE = re.compile(r"^(sh|sz|bj)(\d{6})$", re.IGNORECASE)
 
+# 港股字母前缀（hk00700），5 位；人民币柜台也可写 hk80700。
+_HK_PREFIXED_RE = re.compile(r"^hk(\d{5})$", re.IGNORECASE)
+
 # 一次导入的候选上限，与粘贴代码路径同口径，防止超大文件把确认列表撑爆。
 _MAX_CODES = 5000
 
@@ -58,7 +61,8 @@ def parse_blk_line(lineno: int, raw: str) -> BlkLine | None:
     """解析单行；空行返回 None（不计入候选，也不算跳过）。
 
     判定顺序刻意是"先精确形态、后兜底拒绝"：
-    6 位裸码 / 7 位市场前缀码 / 字母前缀码三种形态之外的都不猜。
+    A 股 6 位裸码 / 7 位市场前缀码 / 字母前缀码，港股 0 开头 5 位裸码 /
+    5 位 .HK / hk 前缀，这些形态之外的都不猜。
     """
     line = raw.strip()
     if not line:
@@ -68,6 +72,14 @@ def parse_blk_line(lineno: int, raw: str) -> BlkLine | None:
     if len(token) == 6 and token.isdigit():
         return BlkLine(lineno, line, token, None, None)
 
+    # 港股港币柜台裸码（0xxxx）。非 0 开头的 5 位裸码不猜：人民币柜台
+    # 8xxxx 必须显式 .HK / hk 前缀，避免把普通数字误认成代码。
+    if len(token) == 5 and token[0] == "0" and token.isdigit():
+        return BlkLine(lineno, line, token, None, None)
+
+    if len(token) == 8 and token[:5].isdigit() and token[5:].upper() == ".HK":
+        return BlkLine(lineno, line, token[:5], ".HK", None)
+
     if len(token) == 7 and token[0] in _MARKET_SUFFIX and token[1:].isdigit():
         return BlkLine(lineno, line, token[1:], _MARKET_SUFFIX[token[0]], None)
 
@@ -75,11 +87,17 @@ def parse_blk_line(lineno: int, raw: str) -> BlkLine | None:
     if m:
         return BlkLine(lineno, line, m.group(2), f".{m.group(1).upper()}", None)
 
+    m = _HK_PREFIXED_RE.match(token)
+    if m:
+        return BlkLine(lineno, line, m.group(1), ".HK", None)
+
     # 到这里一律拒绝，不做任何"砍一位/补一位"的猜测
     if len(token) == 7 and token[1:].isdigit():
         reason = f"市场标识 '{token[0]}' 不是 0(深)/1(沪)/2(京)"
     elif len(token) == 6:
         reason = "不是 6 位数字代码（指数如 1A0001 不支持）"
+    elif len(token) == 5 and token.isdigit():
+        reason = "5 位裸码只认 0 开头的港股（港币柜台）；人民币柜台请写 .HK 后缀"
     else:
         reason = f"既不是 6 位裸码也不是 7 位市场前缀码（{len(token)} 字符）"
     return BlkLine(lineno, line, None, None, reason)

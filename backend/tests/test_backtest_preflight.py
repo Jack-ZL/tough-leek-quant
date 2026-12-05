@@ -212,6 +212,47 @@ def test_etf_asset_type_uses_etf_view():
 
 
 # ------------------------------------------------------------------
+# 4b. 港股标的护栏 (引擎当前只读 A股/ETF/指数日K)
+# ------------------------------------------------------------------
+
+
+def test_hk_symbols_rejected_with_list():
+    issues = validate_plan(symbols=["600036.SH", "00700.HK", "00005.HK"])
+    assert "error" in _levels(issues)
+    text = _texts(issues)
+    assert "港股" in text and "00700.HK" in text and "00005.HK" in text
+    assert "600036.SH" not in text  # A 股标的不进拒绝清单
+    assert all(i.suggestion for i in issues if i.level == "error")
+
+
+def test_hk_symbols_rejected_beyond_symbol_check_limit():
+    """超过 _MAX_SYMBOL_CHECK 的存在性检查 fail-open 跳过, 港股护栏不能跟着静默。"""
+    repo = FakeRepo(earliest=date(2020, 1, 1), symbols=())
+    symbols = [f"{i:06d}" for i in range(2100)] + ["00700.HK"]
+    issues = validate_plan(repo=repo, symbols=symbols)
+    assert "error" in _levels(issues)
+    assert "00700.HK" in _texts(issues)
+
+
+def test_hk_guard_independent_of_repo_failure():
+    """港股护栏是能力边界而非数据查询: repo 故障/缺失时照样拦。"""
+    issues = validate_plan(repo=FakeRepo(fail=True), symbols=["00700.HK"])
+    assert "error" in _levels(issues)
+    assert validate_plan(symbols=["00700.HK"]) != []
+
+
+def test_cn_only_symbols_no_hk_error():
+    assert validate_plan(symbols=["600036.SH", "000001.SZ"]) == []
+
+
+def test_enforce_plan_hk_raises_400():
+    with pytest.raises(HTTPException) as exc_info:
+        enforce_plan(symbols=["00700.HK"])
+    assert exc_info.value.status_code == 400
+    assert "港股" in exc_info.value.detail
+
+
+# ------------------------------------------------------------------
 # 5. enforce_plan / attach_warnings 契约
 # ------------------------------------------------------------------
 
@@ -269,6 +310,14 @@ def test_run_rejects_missing_symbol(client):
     })
     assert resp.status_code == 400, resp.text
     assert "999999" in resp.json()["detail"]
+
+
+def test_run_rejects_hk_symbols(client):
+    resp = client.post("/api/backtest/run", json={
+        "symbols": ["00700.HK"], "start": "2024-01-01", "end": "2024-06-01",
+    })
+    assert resp.status_code == 400, resp.text
+    assert "港股" in resp.json()["detail"]
 
 
 def test_strategy_run_rejects_absurd_fees(client):

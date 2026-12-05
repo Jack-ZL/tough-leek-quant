@@ -36,6 +36,18 @@ def _write_instruments(data_dir: Path) -> None:
     ).write_parquet(inst / "instruments.parquet")
 
 
+def _write_hk_instruments(data_dir: Path) -> None:
+    hk = data_dir / "instruments_hk"
+    hk.mkdir(parents=True, exist_ok=True)
+    pl.DataFrame(
+        {
+            "code": ["00700", "00005", "80700"],
+            "symbol": ["00700.HK", "00005.HK", "80700.HK"],
+            "name": ["腾讯控股", "汇丰控股", "腾讯控股-R"],
+        }
+    ).write_parquet(hk / "instruments_hk.parquet")
+
+
 def _mock_upload(*, content: bytes, content_type: str = "text/csv", filename: str = "watchlist.csv") -> MagicMock:
     file = MagicMock()
     file.content_type = content_type
@@ -114,6 +126,30 @@ def test_parse_concatenated_code_name_cell():
         (["600036"], "600036招商银行"),
         (["515880"], "515880通信ETF国泰"),
     ]
+
+
+def test_parse_csv_hk_code_cells():
+    rows = parse_csv_rows("代码,名称\n00700.HK,腾讯控股\n00005,汇丰控股")
+    assert rows[1][0] == ["00700"]
+    assert rows[2][0] == ["00005"]
+
+
+def test_import_csv_hk_matched(tmp_path: Path):
+    _write_instruments(tmp_path)
+    _write_hk_instruments(tmp_path)
+    result = import_watchlist_csv("00700,腾讯控股\n600036,招商银行".encode(), tmp_path)
+    by_code = {c["code"]: c for c in result["candidates"]}
+    assert by_code["00700"]["symbol"] == "00700.HK"
+    assert by_code["00700"]["matched"] is True
+    assert result["matched_count"] == 2
+
+
+def test_codes_hk_paste(tmp_path: Path):
+    _write_instruments(tmp_path)
+    _write_hk_instruments(tmp_path)
+    result = import_watchlist_codes("00700.HK, 80700.HK 00005", tmp_path)
+    assert result["codes"] == ["00700", "80700", "00005"]
+    assert result["matched_count"] == 3
 
 
 # ---- 主数据匹配 / 名称兜底（CSV 行级） ----

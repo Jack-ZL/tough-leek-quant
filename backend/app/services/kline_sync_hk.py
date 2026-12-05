@@ -513,8 +513,17 @@ def sync_hk_adj_factor(
         logger.warning("港股复权因子同步: kline_hk_daily 无原始日K, 无法定参考价, 跳过")
         return 0, []
 
-    # 只取算因子必需的三列: 全市场原始日K行数远大于此, 少读 5 列显著降峰值内存。
-    raw_scan = scan_daily_parquet(files).select(["symbol", "date", "close"])
+    # 只取算因子必需的三列, 并**一次性**收集整个 universe 的窄表 (排好序):
+    # 旧实现逐批 raw_scan.filter(...).collect() 每批都重扫全部日K文件, IO 随
+    # 批数线性放大 (全市场 ~15 批 = 15 次全量扫描)。代价是 3 列窄表全量驻留
+    # 内存 (IO↓/内存↑ 的权衡); 批内仍逐批建 closes dict, 峰值 dict 内存不变。
+    raw_all = (
+        scan_daily_parquet(files)
+        .select(["symbol", "date", "close"])
+        .filter(pl.col("symbol").is_in(universe))
+        .sort(["symbol", "date"])
+        .collect(engine="streaming")
+    )
 
     own_client = client is None
     if own_client:
@@ -535,9 +544,7 @@ def sync_hk_adj_factor(
     try:
         for i in range(0, total, step):
             batch = universe[i:i + step]
-            raw = raw_scan.filter(pl.col("symbol").is_in(batch)).sort(
-                ["symbol", "date"]
-            ).collect(engine="streaming")
+            raw = raw_all.filter(pl.col("symbol").is_in(batch))
             closes_by_sym: dict[str, dict[date, float]] = {}
             for key, part in raw.partition_by("symbol", as_dict=True, include_key=False).items():
                 sym = key[0] if isinstance(key, tuple) else key

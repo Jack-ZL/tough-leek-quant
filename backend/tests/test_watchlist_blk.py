@@ -41,6 +41,18 @@ def _write_instruments(data_dir: Path, *, with_suffix: bool = True) -> None:
     ).write_parquet(inst / "instruments.parquet")
 
 
+def _write_hk_instruments(data_dir: Path) -> None:
+    hk = data_dir / "instruments_hk"
+    hk.mkdir(parents=True, exist_ok=True)
+    pl.DataFrame(
+        {
+            "code": ["00700", "00005", "80700"],
+            "symbol": ["00700.HK", "00005.HK", "80700.HK"],
+            "name": ["腾讯控股", "汇丰控股", "腾讯控股-R"],
+        }
+    ).write_parquet(hk / "instruments_hk.parquet")
+
+
 def _mock_upload(*, content: bytes, filename: str, content_type: str = "application/octet-stream") -> MagicMock:
     file = MagicMock()
     file.content_type = content_type
@@ -108,6 +120,41 @@ def test_bare_six_digit_code_is_never_stripped():
 def test_market_prefixed_code_strips_exactly_one_char():
     assert parse_blk_line(1, "1600000").code == "600000"
     assert parse_blk_line(1, "0000001").code == "000001"
+
+
+@pytest.mark.parametrize(
+    ("line", "code", "market"),
+    [
+        ("00700", "00700", None),        # 港币柜台裸码
+        ("00700.HK", "00700", ".HK"),    # 显式后缀
+        ("80700.HK", "80700", ".HK"),    # 人民币柜台必须显式
+        ("hk00700", "00700", ".HK"),     # 字母前缀
+        ("HK80700", "80700", ".HK"),
+    ],
+)
+def test_recognized_hk_line_shapes(line: str, code: str, market: str | None):
+    parsed = parse_blk_line(1, line)
+    assert parsed is not None
+    assert (parsed.code, parsed.market, parsed.reason) == (code, market, None)
+
+
+@pytest.mark.parametrize("line", ["12345", "60000", "80700"])
+def test_non_hkd_bare_five_digit_still_rejected(line: str):
+    """非 0 开头 5 位裸码不猜：人民币柜台 8xxxx 须显式 .HK/hk 前缀。"""
+    parsed = parse_blk_line(1, line)
+    assert parsed.code is None
+    assert parsed.reason
+
+
+def test_blk_hk_import(tmp_path: Path):
+    _write_instruments(tmp_path)
+    _write_hk_instruments(tmp_path)
+    result = import_watchlist_blk("00700.HK\nhk00005\n1600000\n", tmp_path)
+    by_code = {c["code"]: c for c in result["candidates"]}
+    assert by_code["00700"]["symbol"] == "00700.HK"
+    assert by_code["00005"]["symbol"] == "00005.HK"
+    assert by_code["600000"]["symbol"] == "600000.SH"
+    assert result["matched_count"] == 3
 
 
 def test_empty_and_blank_lines_skipped():

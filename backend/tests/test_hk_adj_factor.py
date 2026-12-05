@@ -697,6 +697,34 @@ def test_sync_progress_callback_fires_per_symbol(tmp_path):
     assert seen == [(1, 2), (2, 2)]
 
 
+def test_sync_scans_raw_daily_once_for_all_batches(tmp_path, monkeypatch):
+    """性能回归锁: 多批同步只全量扫描原始日K一次。
+
+    旧实现逐批 raw_scan.filter(batch).collect(), 每批重扫全部日K文件
+    (IO 随批数线性放大); 现一次性收集整个 universe 的三列窄表, 批内
+    内存过滤。batch_size=1 + 3 标的 → 3 批, LazyFrame.collect 只应 1 次。
+    """
+    import polars as pl
+
+    repo = KlineRepository(DataStore(tmp_path))
+    symbols = ["00700.HK", "00005.HK", "09988.HK"]
+    _seed_instruments(tmp_path, symbols)
+    for s in symbols:
+        _seed_daily(repo, s, days=5)
+    client = _FakeDivClient({})
+
+    collects = {"n": 0}
+    orig_collect = pl.LazyFrame.collect
+
+    def counting_collect(self, *a, **k):
+        collects["n"] += 1
+        return orig_collect(self, *a, **k)
+
+    monkeypatch.setattr(pl.LazyFrame, "collect", counting_collect)
+    sync_hk.sync_hk_adj_factor(repo, client=client, batch_size=1)
+    assert collects["n"] == 1
+
+
 def test_sync_closes_only_self_created_client(tmp_path, monkeypatch):
     """自建 client 必须关 (连接池泄漏); 调用方传进来的绝不能关。"""
     repo = KlineRepository(DataStore(tmp_path))

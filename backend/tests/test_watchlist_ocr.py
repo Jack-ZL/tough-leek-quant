@@ -18,6 +18,7 @@ from app.api.watchlist import BatchAddRequest, add_batch, import_from_image, ocr
 from app.config import settings
 from app.services import watchlist
 from app.services.watchlist_ocr.pipeline import (
+    build_instrument_lookups,
     extract_codes,
     import_watchlist_image,
     resolve_candidates,
@@ -114,6 +115,53 @@ def test_import_watchlist_image_with_fake_ocr(tmp_path: Path):
     assert result["codes"] == ["600036", "515880"]
     assert result["matched_count"] == 2
     assert result["unmatched_count"] == 0
+
+
+def test_extract_codes_hk_forms():
+    # 显式 .HK（含人民币柜台 8xxxx）与 0 开头裸码收编；
+    # 80700 裸码不猜，6 位 A 股码不受影响。
+    text = "00700.HK 腾讯控股\n600036 招商银行\n00005\n80700.HK\n80700"
+    assert extract_codes(text) == ["00700", "600036", "00005", "80700"]
+
+
+def test_extract_codes_hk_dedup_and_case():
+    assert extract_codes("00700.hk 00700 00700.HK") == ["00700"]
+
+
+def _write_hk_instruments(data_dir: Path) -> None:
+    hk = data_dir / "instruments_hk"
+    hk.mkdir(parents=True, exist_ok=True)
+    pl.DataFrame(
+        {
+            "code": ["00700", "00005", "80700"],
+            "symbol": ["00700.HK", "00005.HK", "80700.HK"],
+            "name": ["腾讯控股", "汇丰控股", "腾讯控股-R"],
+        }
+    ).write_parquet(hk / "instruments_hk.parquet")
+
+
+def test_build_instrument_lookups_includes_hk(tmp_path: Path):
+    _write_hk_instruments(tmp_path)
+    code_to_symbol, symbol_to_name = build_instrument_lookups(tmp_path)
+    assert code_to_symbol["00700"] == "00700.HK"
+    assert code_to_symbol["80700"] == "80700.HK"
+    assert symbol_to_name["00700.HK"] == "腾讯控股"
+
+
+def test_import_watchlist_image_hk(tmp_path: Path):
+    _write_hk_instruments(tmp_path)
+    result = import_watchlist_image(
+        b"fake-bytes",
+        tmp_path,
+        existing_symbols={"00700.HK"},
+        provider=_FakeOcr("00700.HK 腾讯控股\n600036"),
+    )
+    assert result["codes"] == ["00700", "600036"]
+    cands = {c["code"]: c for c in result["candidates"]}
+    assert cands["00700"]["symbol"] == "00700.HK"
+    assert cands["00700"]["already_in_watchlist"] is True
+    assert cands["600036"]["matched"] is False  # 无 A 股主数据 → 显式未匹配
+    assert result["matched_count"] == 1
 
 
 def test_import_unavailable_mentions_windows():
