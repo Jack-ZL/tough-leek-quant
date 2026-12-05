@@ -1,10 +1,12 @@
-"""ML 模型工场 HTTP API: 训练 (P1) + 预测/发布 (P2)。
+"""ML 模型工场 HTTP API: 训练 (P1) + 预测/发布 (P2) + 监控 (P3)。
 
-复用 MiningJobManager (kind="ml_train"/"ml_predict") 与 MiningRunStore
+复用 MiningJobManager (kind="ml_train"/"ml_predict"/"ml_monitor") 与 MiningRunStore
 (namespace 同名), 进程模型、取消、恢复与挖掘/守护/进化一致。任务在 spawned
 worker 子进程执行 (共用 mining heavy 槽), 训练结果与模型工件落
 data_dir/research/ml_train/runs/{run_id}/。发布把模型注册为 lang="ml" 的
 uf_ml_* 自定义因子草稿 (fail-closed: 仅对训练截止之后的日期有效)。
+P3 监控: 每日 IC 回填 + 漂移状态机 (worker 零写入, 主进程 on_result 回调落盘),
+因子 profile 端点聚合状态/IC 序列/训练溯源/SHAP 归因供前端展示。
 """
 from __future__ import annotations
 
@@ -27,6 +29,13 @@ from app.services.mining_jobs import (
     MiningRunValidationError,
 )
 from app.services.mining_preflight import enriched_partition_dates
+from app.services.ml_monitor import (
+    THRESHOLDS,
+    decide_status,
+    load_series,
+    rolling_stats,
+)
+from app.services.ml_monitor_schedule import build_ml_monitor_fingerprint
 
 router = APIRouter(prefix="/api/ml", tags=["backtest"])
 
@@ -122,6 +131,25 @@ def _project_run(store: Any, manifest: Mapping[str, Any], *, full: bool = False)
                 projected["holdout"] = summary.get("holdout")
             if isinstance(summary.get("train"), Mapping):
                 projected["train"] = summary.get("train")
+            # 监控 summary 投影: 模型数 / 状态迁移 / 失败数 (items 明细只在 full 详情)。
+            if isinstance(summary.get("thresholds"), Mapping):
+                items = summary.get("items") or []
+                projected["thresholds"] = summary.get("thresholds")
+                projected["monitor"] = {
+                    "n_models": len(items),
+                    "n_errors": sum(1 for item in items if item.get("error")),
+                    "transitions": [
+                        {
+                            "factor_id": item.get("factor_id"),
+                            "from": item.get("status"),
+                            "to": item.get("suggested_status"),
+                            "reason": item.get("reason"),
+                        }
+                        for item in items
+                        if item.get("suggested_status")
+                        and item.get("suggested_status") != item.get("status")
+                    ],
+                }
     elif isinstance(summary.get("progress"), Mapping):
         projected["progress"] = summary["progress"]
     return projected
@@ -399,3 +427,161 @@ def publish_model(run_id: str, payload: MLPublishRequest, request: Request) -> d
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     factor_store.save_one(data_dir, definition)
     return {"ok": True, "id": factor_id, "version": 1, "label": definition["label"]}
+
+
+# ============================================================ P3: 监控
+class MLMonitorStartRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    force: bool = False
+
+
+@router.post("/monitor/runs")
+def start_monitor_run(payload: MLMonitorStartRequest, request: Request) -> dict[str, Any]:
+    """手动触发 IC 回填 + 漂移状态机 (幂等指纹 = 最新分区 + 模型集合; force 跳过)。"""
+    manager = _manager(request, "ml_monitor_manager")
+    repo = getattr(request.app.state, "repo", None)
+    if repo is None:
+        raise HTTPException(status_code=500, detail="数据仓库不可用")
+    if repo.latest_enriched_date("stock") is None:
+        raise HTTPException(status_code=409, detail="无 enriched 行情数据, 请先完成盘后数据更新")
+    fingerprint = build_ml_monitor_fingerprint(repo)
+    try:
+        manifest = manager.start({}, fingerprint, force=payload.force, source="manual")
+    except (MiningRunValidationError, ValueError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except MiningRunStoreError as exc:
+        raise HTTPException(status_code=500, detail="failed to create ml_monitor run") from exc
+    return _project_run(manager.store, manifest)
+
+
+@router.get("/monitor/runs")
+def list_monitor_runs(
+    request: Request,
+    limit: Annotated[int, Query(ge=1, le=100)] = 30,
+    status: Annotated[list[str] | None, Query()] = None,
+) -> dict[str, Any]:
+    manager = _manager(request, "ml_monitor_manager")
+    statuses = None
+    if status:
+        unknown = sorted(set(status) - RUN_STATUSES)
+        if unknown:
+            raise HTTPException(status_code=400, detail=f"unsupported ml_monitor statuses: {unknown}")
+        statuses = status
+    try:
+        manifests = manager.store.list_runs(limit=limit, statuses=statuses)
+    except MiningRunValidationError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except MiningRunStoreError as exc:
+        raise HTTPException(status_code=500, detail="failed to read ml_monitor runs") from exc
+    return {"items": [_project_run(manager.store, item) for item in manifests]}
+
+
+@router.get("/monitor/runs/{run_id}")
+def get_monitor_run(run_id: str, request: Request) -> dict[str, Any]:
+    manager = _manager(request, "ml_monitor_manager")
+    manifest = manager.store.get(run_id)
+    if manifest is None:
+        raise HTTPException(status_code=404, detail=f"ml_monitor run not found: {run_id}")
+    return _project_run(manager.store, manifest, full=True)
+
+
+@router.post("/monitor/runs/{run_id}/cancel")
+def cancel_monitor_run(run_id: str, request: Request) -> dict[str, Any]:
+    manager = _manager(request, "ml_monitor_manager")
+    try:
+        manifest = manager.cancel(run_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=f"ml_monitor run not found: {run_id}") from exc
+    except RuntimeError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    return _project_run(manager.store, manifest)
+
+
+@router.get("/factors/{factor_id}/profile")
+def get_factor_profile(factor_id: str, request: Request) -> dict[str, Any]:
+    """ml 因子监控画像: 状态 + IC 序列 + 阈值决策 + 训练溯源 + SHAP 归因。
+
+    归因匹配: 最新 succeeded ml_predict run 且其 train.model_sha256 与发布模型一致;
+    无匹配时 attributions=None (前端提示"运行一次预测后可查看归因")。
+    """
+    data_dir = _data_dir(request)
+    definition = next(
+        (d for d in factor_store.load_all(data_dir) if str(d.get("id")) == factor_id),
+        None,
+    )
+    if definition is None:
+        raise HTTPException(status_code=404, detail=f"因子不存在: {factor_id}")
+    if definition.get("lang") != "ml":
+        raise HTTPException(status_code=400, detail="仅 ml 因子支持监控画像")
+    try:
+        reference = json.loads(str(definition.get("formula") or ""))
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail="模型引用 JSON 损坏") from exc
+    model_sha256 = str(reference.get("model_sha256") or "")
+    status = str(definition.get("status") or "draft")
+
+    # 训练溯源: model_path 形如 research/ml_train/runs/{run_id}/model.txt
+    train_run_id = Path(str(reference.get("model_path") or "")).parent.name
+    train_info: dict[str, Any] | None = None
+    train_manager = getattr(request.app.state, "ml_train_manager", None)
+    if train_manager is not None and train_run_id:
+        manifest = train_manager.store.get(train_run_id)
+        if manifest is not None and manifest["status"] in SUCCESS_RUN_STATUSES:
+            summary = train_manager.store.read_summary(train_run_id)
+            if isinstance(summary, Mapping):
+                train_info = {
+                    "train_run_id": train_run_id,
+                    "cv": summary.get("cv"),
+                    "holdout": summary.get("holdout"),
+                    "num_trees": (summary.get("model") or {}).get("num_trees"),
+                }
+
+    persisted = load_series(data_dir, factor_id)
+    monitor: dict[str, Any] = {"thresholds": dict(THRESHOLDS), "series": [], "stats": None}
+    if persisted is not None:
+        series = persisted.get("series") or []
+        stats = rolling_stats(series)
+        suggested, reason = decide_status(status, series)
+        monitor.update({
+            "series": series,
+            "updated_at": persisted.get("updated_at"),
+            "model_sha256_match": persisted.get("model_sha256") == model_sha256,
+            "stats": stats,
+            "suggested_status": suggested,
+            "reason": reason,
+        })
+
+    attributions: dict[str, Any] | None = None
+    predict_manager = getattr(request.app.state, "ml_predict_manager", None)
+    if predict_manager is not None and model_sha256:
+        for manifest in predict_manager.store.list_runs(
+            limit=100, statuses=sorted(SUCCESS_RUN_STATUSES)
+        ):
+            summary = predict_manager.store.read_summary(str(manifest["run_id"]))
+            if not isinstance(summary, Mapping):
+                continue
+            if str((summary.get("train") or {}).get("model_sha256") or "") != model_sha256:
+                continue
+            attributions = {
+                "run_id": manifest["run_id"],
+                "date": (summary.get("request") or {}).get("date"),
+                "items": summary.get("attributions") or [],
+            }
+            break
+
+    return {
+        "factor_id": factor_id,
+        "label": definition.get("label"),
+        "status": status,
+        "reference": {
+            "feature_names": reference.get("feature_names") or [],
+            "horizon": reference.get("horizon"),
+            "train_end": reference.get("train_end"),
+            "asset_type": reference.get("asset_type"),
+            "model_sha256": model_sha256,
+        },
+        "train": train_info,
+        "monitor": monitor,
+        "attributions": attributions,
+    }

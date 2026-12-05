@@ -1019,6 +1019,15 @@ def get_guardian_schedule() -> dict:
     }
 
 
+def get_ml_monitor_schedule() -> dict:
+    """ML 模型监控 (每日 IC 回填) 配置。历史缺键回退默认 (默认启用)。"""
+    data = load()
+    enabled = data.get("ml_monitor_schedule_enabled", True)
+    if not isinstance(enabled, bool):
+        enabled = True
+    return {"ml_monitor_schedule_enabled": enabled}
+
+
 def set_guardian_schedule(
     enabled: bool,
     watch_pct: float,

@@ -247,6 +247,24 @@ async def _application_lifespan(app: FastAPI):
         logger.warning(
             "recovered %d interrupted ml_predict runs", recovered_ml_predict_runs
         )
+    # ML 模型工场 (P3): 每日 IC 回填 + 漂移状态机; worker 零写入,
+    # 序列落盘/状态迁移/告警经 on_result 回调在主进程完成。共用 heavy 槽。
+    from app.services.ml_monitor import apply_monitor_result
+
+    with startup_phase(logger, "ml monitor manager initialization"):
+        ml_monitor_manager = MiningJobManager(
+            store.data_dir,
+            kind="ml_monitor",
+            store=MiningRunStore(store.data_dir, namespace="ml_monitor"),
+            on_result=lambda result: apply_monitor_result(store.data_dir, result),
+        )
+    with startup_phase(logger, "ml monitor run recovery"):
+        recovered_ml_monitor_runs = ml_monitor_manager.recover_interrupted()
+    app.state.ml_monitor_manager = ml_monitor_manager
+    if recovered_ml_monitor_runs:
+        logger.warning(
+            "recovered %d interrupted ml_monitor runs", recovered_ml_monitor_runs
+        )
     # 在接受回测请求前固定 managed generation，避免首批并发 worker 各自创建版本。
     if settings.backtest_matrix_disk_cache_enabled:
         try:
@@ -609,6 +627,9 @@ async def _application_lifespan(app: FastAPI):
         mlpmanager = getattr(app.state, "ml_predict_manager", None)
         if mlpmanager:
             mlpmanager.shutdown()
+        mlmmanager = getattr(app.state, "ml_monitor_manager", None)
+        if mlmmanager:
+            mlmmanager.shutdown()
         if app.state.scheduler:
             app.state.scheduler.shutdown(wait=False)
         ps = getattr(app.state, "pull_scheduler", None)

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import threading
 import time
 from collections.abc import Callable
@@ -28,6 +29,8 @@ WorkerRunner = Callable[
 ]
 TaskFactory = Callable[[str, Path, dict[str, Any]], dict[str, Any]]
 
+logger = logging.getLogger(__name__)
+
 _SUCCESS_STATUSES = {"succeeded", "succeeded_with_budget_exhausted"}
 _SHUTDOWN_JOIN_SECONDS = 1.0
 
@@ -43,9 +46,11 @@ class MiningJobManager:
         *,
         kind: str = "mining",
         store: MiningRunStore | None = None,
+        on_result: Callable[[dict[str, Any]], None] | None = None,
     ) -> None:
         self._data_dir = Path(data_dir).resolve()
         self._kind = kind
+        self._on_result = on_result
         self._store = store if store is not None else MiningRunStore(self._data_dir)
         self._worker_runner = worker_runner
         self._task_factory = task_factory
@@ -243,6 +248,13 @@ class MiningJobManager:
             self._store.write_summary(run_id, result)
             self._store.transition_status(run_id, status)
             self._store.append_event(run_id, status, {"status": status})
+        # P3: 主进程结果回调 (如 ml_monitor 序列落盘/状态迁移); 失败仅记日志,
+        # 不改 run 结果。默认 None, 其他 kind 行为零变化。
+        if self._on_result is not None:
+            try:
+                self._on_result(result)
+            except Exception:
+                logger.exception("mining on_result callback failed: run=%s", run_id)
 
     def _finish_cancelled(self, run_id: str) -> None:
         with self._lock:

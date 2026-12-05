@@ -7,6 +7,7 @@ import { api, type FactorLibraryItem } from '@/lib/api'
 import { QK } from '@/lib/queryKeys'
 import { refreshResourceQueries } from '@/lib/importCenter'
 import { GenerateFactorStrategyDialog } from './GenerateFactorStrategyDialog'
+import { MlFactorProfileSection } from './MlFactorProfile'
 
 const INPUT_CLS = 'rounded-input border border-border bg-surface px-2.5 py-1.5 text-xs focus:border-accent focus:outline-none'
 
@@ -401,6 +402,7 @@ function FactorDetailModal({
 						</div>
 					))}
 				</dl>
+				{item.lang === 'ml' && <MlFactorProfileSection factorId={item.id} />}
 				{isDynamic && (
 					<div className="mt-4 rounded-btn border border-border bg-base/40 p-3">
 						<div className="text-[11px] font-medium text-secondary">管理</div>

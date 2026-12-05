@@ -118,6 +118,7 @@ def to_spec(definition: dict) -> FactorSpec:
                 asset_types=frozenset({compiled_ml.asset_type}),
                 direction=str(definition.get("direction", "none")),  # type: ignore[arg-type]
                 stability="stable" if status == "active" else "experimental",
+                status=status,
             )
         # P1-17: tdx 档先翻译成 DSL 再编译, 产物与 dsl 档同形 (真 CompiledFormula),
         # 故共用这条返回路径; formula_text 存用户原文, 与 python 档存 Python 原文同口径。

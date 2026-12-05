@@ -3452,6 +3452,127 @@ export interface MlPredictRun {
 	result?: MlPredictResult | null
 }
 
+// ===== ML monitor (P3: 每日 IC 回填 + 漂移状态机) =====
+export interface MlMonitorThresholds {
+	rolling_window: number
+	min_ic_days: number
+	neg_streak_watch: number
+	neg_streak_retire: number
+	watch_ic: number
+	retire_ic: number
+	recover_ic: number
+}
+
+export interface MlMonitorTransition {
+	factor_id: string
+	from: string
+	to: string
+	reason: string | null
+}
+
+export interface MlMonitorSummaryInfo {
+	n_models: number
+	n_errors: number
+	transitions: MlMonitorTransition[]
+}
+
+export interface MlMonitorIcPoint {
+	date: string
+	ic: number
+	n: number
+}
+
+export interface MlMonitorStats {
+	n_days: number
+	rolling_mean: number | null
+	neg_streak: number
+	ic_latest: number | null
+}
+
+// 失败 item 仅含 factor_id/label/status/suggested_status/reason/error, 其余字段可选
+export interface MlMonitorItem {
+	factor_id: string
+	label: string
+	status: string
+	suggested_status: string
+	reason: string | null
+	error?: string | null
+	model_sha256?: string
+	horizon?: number
+	train_end?: string
+	ic_latest?: number | null
+	rolling_mean?: number | null
+	neg_streak?: number
+	n_new?: number
+	series?: MlMonitorIcPoint[]
+}
+
+export interface MlMonitorResult {
+	status: string
+	algorithm_version: string
+	run_id: string
+	items: MlMonitorItem[]
+	thresholds: MlMonitorThresholds
+	elapsed_ms: number
+}
+
+// 列表投影 (compact): 成功带 thresholds/monitor; 详情 (full) 带 result (含 items)。
+export interface MlMonitorRun {
+	run_id: string
+	status: EvolutionRunStatus
+	request: Record<string, unknown>
+	created_at: string | null
+	updated_at: string | null
+	started_at: string | null
+	finished_at: string | null
+	error: string | null
+	progress?: MlTrainRunProgress | null
+	thresholds?: MlMonitorThresholds | null
+	monitor?: MlMonitorSummaryInfo | null
+	elapsed_ms?: number | null
+	result?: MlMonitorResult | null
+}
+
+export interface MlFactorAttributionItem {
+	feature: string
+	mean_abs_shap: number | null
+	mean_shap: number | null
+}
+
+// ml 因子监控画像: 状态 + IC 序列 + 阈值决策 + 训练溯源 + SHAP 归因
+export interface MlFactorProfile {
+	factor_id: string
+	label: string
+	status: string
+	reference: {
+		feature_names: string[]
+		horizon: number | null
+		train_end: string | null
+		asset_type: string | null
+		model_sha256: string
+	}
+	train: {
+		train_run_id: string
+		cv: MlTrainCvInfo | null
+		holdout: MlTrainHoldoutStats | null
+		num_trees: number | null
+	} | null
+	monitor: {
+		thresholds: MlMonitorThresholds
+		series: MlMonitorIcPoint[]
+		updated_at?: string | null
+		model_sha256_match?: boolean
+		stats: MlMonitorStats | null
+		suggested_status?: string
+		reason?: string | null
+	}
+	attributions: {
+		run_id: string
+		date: string | null
+		items: MlFactorAttributionItem[]
+	} | null
+}
+
 export type ResearchCandidateKind = 'factor' | 'strategy'
 export type ResearchCandidateStatus = 'pending' | 'validated' | 'rejected'
 
@@ -6640,6 +6761,27 @@ export const api = {
 		request<MlPredictRun>(`/api/ml/predictions/${encodeURIComponent(runId)}/cancel`, {
 			method: 'POST',
 		}),
+
+	// ===== ML monitor (P3) =====
+	mlMonitorRuns: (limit = 30) =>
+		request<{ items: MlMonitorRun[] }>(`/api/ml/monitor/runs?limit=${limit}`),
+
+	mlMonitorRun: (runId: string) =>
+		request<MlMonitorRun>(`/api/ml/monitor/runs/${encodeURIComponent(runId)}`),
+
+	mlMonitorStart: (payload: { force?: boolean } = {}) =>
+		request<MlMonitorRun>('/api/ml/monitor/runs', {
+			method: 'POST',
+			body: JSON.stringify(payload),
+		}),
+
+	mlMonitorCancel: (runId: string) =>
+		request<MlMonitorRun>(`/api/ml/monitor/runs/${encodeURIComponent(runId)}/cancel`, {
+			method: 'POST',
+		}),
+
+	mlFactorProfile: (factorId: string) =>
+		request<MlFactorProfile>(`/api/ml/factors/${encodeURIComponent(factorId)}/profile`),
 
 	researchCandidates: () =>
 		request<{ items: ResearchCandidate[] }>('/api/backtest/candidates'),

@@ -216,7 +216,7 @@ def test_manager_thread_named_by_kind(tmp_path):
 
 
 def test_run_scheduled_lab_triggers_both(monkeypatch, tmp_path):
-    """P3 单入口: 依次触发周度挖掘与每日守护, 各自异常互不阻断。"""
+    """P3 单入口: 依次触发周度挖掘/每日守护/每日 ML 监控, 各自异常互不阻断。"""
     import app.services.lab_schedule as lab_schedule_module
 
     calls: list[str] = []
@@ -229,6 +229,10 @@ def test_run_scheduled_lab_triggers_both(monkeypatch, tmp_path):
         calls.append("guardian")
         return {"status": "enqueued"}
 
+    def fake_ml_monitor(state):
+        calls.append("ml_monitor")
+        return {"status": "enqueued"}
+
     def boom(state):
         raise RuntimeError("boom")
 
@@ -238,13 +242,25 @@ def test_run_scheduled_lab_triggers_both(monkeypatch, tmp_path):
     monkeypatch.setattr(
         "app.services.guardian_schedule.run_daily_guardian", fake_guardian
     )
+    monkeypatch.setattr(
+        "app.services.ml_monitor_schedule.run_daily_ml_monitor", fake_ml_monitor
+    )
     result = lab_schedule_module.run_scheduled_lab(SimpleNamespace())
-    assert calls == ["mining", "guardian"]
+    assert calls == ["mining", "guardian", "ml_monitor"]
     assert result == {"mining": {"status": "enqueued"},
-                      "guardian": {"status": "enqueued"}}
+                      "guardian": {"status": "enqueued"},
+                      "ml_monitor": {"status": "enqueued"}}
 
     monkeypatch.setattr("app.services.mining_schedule.run_weekly_mining", boom)
     result = lab_schedule_module.run_scheduled_lab(SimpleNamespace())
     assert result["mining"] is None
     assert result["guardian"] == {"status": "enqueued"}
+    assert result["ml_monitor"] == {"status": "enqueued"}
+
+    monkeypatch.setattr("app.services.mining_schedule.run_weekly_mining", fake_mining)
+    monkeypatch.setattr("app.services.ml_monitor_schedule.run_daily_ml_monitor", boom)
+    result = lab_schedule_module.run_scheduled_lab(SimpleNamespace())
+    assert result["mining"] == {"status": "enqueued"}
+    assert result["guardian"] == {"status": "enqueued"}
+    assert result["ml_monitor"] is None
     del tmp_path

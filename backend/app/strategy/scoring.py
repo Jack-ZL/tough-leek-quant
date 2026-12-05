@@ -308,6 +308,11 @@ def _materialize_scoring_layer(frame: pl.DataFrame, names: Collection[str]) -> p
             continue
         # P1-17: 三档语言分派; tdx 档编译产物与 dsl 同形, 下游零改动
         lang = getattr(spec, "lang", "dsl")
+        # P3: ml retired 因子 fail-closed — 停推理输出全 null, 不读写物化缓存
+        # (非 retired 值与 status 无关, 缓存键无需 status 维度; 恢复 active 后旧值仍有效)。
+        if lang == "ml" and getattr(spec, "status", None) == "retired":
+            hits[str(name)] = pl.Series(str(name), [None] * frame.height, dtype=pl.Float64)
+            continue
         if lang == "python":
             compiled = compile_python_expression_cached(spec.formula_text)
         elif lang == "tdx":

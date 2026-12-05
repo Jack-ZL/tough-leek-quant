@@ -61,6 +61,8 @@ class FactorSpec:
     # 每个直接输入及沿公式路径额外需要的历史根数。展开后的 dependencies 仅是注册时的快照。
     input_windows: tuple[tuple[str, int], ...] = ()
     declared_warmup: int = 1
+    # 生命周期状态 (仅 custom 因子有意义; builtin 恒 None)。ml retired 据此停推理。
+    status: str | None = None
 
     @property
     def inputs(self) -> frozenset[str]:

@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
+	Activity,
 	AlertTriangle,
 	BrainCircuit,
 	CheckCircle2,
@@ -18,6 +19,7 @@ import { StockNameButton } from '@/components/dashboard/shared'
 import {
 	api,
 	type FactorColumn,
+	type MlMonitorRun,
 	type MlPredictRun,
 	type MlPredictStartPayload,
 	type MlTrainRun,
@@ -30,6 +32,14 @@ const INPUT = 'h-8 w-full rounded-input border border-border bg-surface px-2 tex
 const LABEL = 'mb-1 block text-[10px] font-medium text-secondary'
 const SUCCESS = new Set(['succeeded'])
 const ACTIVE = new Set(['queued', 'running', 'cancelling'])
+
+/** 已发布模型的生命周期状态 (监控区展示, 与因子库同一套语义) */
+const FACTOR_STATUS_META: Record<string, { label: string; dot: string; text: string }> = {
+	active: { label: '激活', dot: 'bg-bull', text: 'text-bull' },
+	watch: { label: '观察', dot: 'bg-amber-400', text: 'text-amber-500' },
+	retired: { label: '退役', dot: 'bg-danger/70', text: 'text-danger/80' },
+	draft: { label: '草稿', dot: 'bg-muted', text: 'text-muted' },
+}
 
 interface Draft {
 	assetType: 'stock' | 'etf'
@@ -232,6 +242,53 @@ export function MLTrainWorkbench() {
 		onError: error => toast(`取消失败 · ${String((error as Error).message || error)}`, 'error'),
 	})
 
+	// 模型监控 (P3): 每日 IC 回填 + 漂移状态机, 与训练/预测同一套轮询模式
+	const monitorRunsQuery = useQuery({
+		queryKey: QK.mlMonitorRuns,
+		queryFn: () => api.mlMonitorRuns(10),
+		refetchInterval: query => {
+			const items = query.state.data?.items ?? []
+			return items.some(item => ACTIVE.has(item.status)) ? 4000 : false
+		},
+	})
+	const monitorInList = monitorRunsQuery.data?.items[0] ?? null
+	const monitorActive = !!monitorInList && ACTIVE.has(monitorInList.status)
+	const monitorRunQuery = useQuery({
+		queryKey: QK.mlMonitorRun(monitorInList?.run_id ?? ''),
+		queryFn: () => api.mlMonitorRun(monitorInList!.run_id),
+		enabled: !!monitorInList,
+		refetchInterval: monitorActive ? 4000 : false,
+	})
+	const monitorRun: MlMonitorRun | null = monitorRunQuery.data ?? monitorInList
+	const monitorItems = monitorRun?.result?.items ?? []
+
+	const monitorStart = useMutation({
+		mutationFn: () => api.mlMonitorStart(),
+		onSuccess: () => {
+			queryClient.invalidateQueries({ queryKey: QK.mlMonitorRuns })
+			toast('监控回填任务已启动', 'success')
+		},
+		onError: error => toast(`启动失败 · ${String((error as Error).message || error)}`, 'error'),
+	})
+
+	const monitorCancel = useMutation({
+		mutationFn: (runId: string) => api.mlMonitorCancel(runId),
+		onSuccess: (_data, runId) => {
+			queryClient.invalidateQueries({ queryKey: QK.mlMonitorRuns })
+			queryClient.invalidateQueries({ queryKey: QK.mlMonitorRun(runId) })
+			toast('已请求取消', 'success')
+		},
+		onError: error => toast(`取消失败 · ${String((error as Error).message || error)}`, 'error'),
+	})
+
+	// 监控完成后状态可能已迁移: 刷新因子库与监控画像缓存
+	useEffect(() => {
+		if (monitorRun?.status === 'succeeded') {
+			void queryClient.invalidateQueries({ queryKey: ['factors-library'] })
+			void queryClient.invalidateQueries({ queryKey: ['ml-factor-profile'] })
+		}
+	}, [monitorRun?.status, monitorRun?.run_id, queryClient])
+
 	const predictResult = predictRun?.result ?? null
 	const predictSymbols = useMemo(
 		() => (predictResult?.items ?? []).map(item => item.symbol),
@@ -417,6 +474,76 @@ export function MLTrainWorkbench() {
 						{!runsQuery.isLoading && !runsQuery.isError && !runsQuery.data?.items.length &&
 							<div className="text-[9px] text-muted">暂无训练运行</div>}
 					</div>
+				</section>
+
+				{/* 模型监控 (P3): 已发布模型 IC 回填 + 漂移状态机 */}
+				<section className="border-t border-border pt-3">
+					<div className="mb-2 flex items-center justify-between">
+						<span className="inline-flex items-center gap-1 text-[10px] font-semibold text-secondary">
+							<Activity className="h-3 w-3 text-accent" />
+							模型监控
+						</span>
+						<div className="flex items-center gap-1.5">
+							{monitorActive && monitorInList && (
+								<button type="button" disabled={monitorCancel.isPending} onClick={() => monitorCancel.mutate(monitorInList.run_id)}
+									title="取消当前监控运行"
+									className="inline-flex h-6 items-center justify-center rounded-btn border border-border px-1.5 text-secondary transition-colors hover:border-danger/40 hover:text-danger disabled:opacity-50">
+									<Square className="h-3 w-3" />
+								</button>
+							)}
+							<button type="button" disabled={monitorStart.isPending || monitorActive} onClick={() => monitorStart.mutate()}
+								title="对已发布模型 (激活/观察/退役) 回填真实日度 RankIC 并做漂移决策; 每日盘后也会自动运行"
+								className="inline-flex h-6 items-center justify-center gap-1 rounded-btn border border-border px-2 text-[9px] text-secondary transition-colors hover:border-accent/40 hover:text-accent disabled:opacity-50">
+								{monitorStart.isPending ? <LoaderCircle className="h-3 w-3 animate-spin" /> : <RefreshCw className="h-3 w-3" />}
+								立即回填
+							</button>
+						</div>
+					</div>
+					{monitorRun && (
+						<div className="mb-1.5 flex min-w-0 items-center gap-1.5 text-[9px] text-muted">
+							<StatusIcon status={monitorRun.status} />
+							<span className="shrink-0">{statusLabel(monitorRun.status)}</span>
+							{monitorRun.progress?.label && <span className="truncate" title={monitorRun.progress.label}>{monitorRun.progress.label}</span>}
+							{monitorRun.monitor && (
+								<span className="shrink-0" title={monitorRun.monitor.transitions.map(t => `${t.factor_id}: ${t.from} → ${t.to} · ${t.reason ?? ''}`).join('\n') || undefined}>
+									· {monitorRun.monitor.n_models} 模型 · {monitorRun.monitor.transitions.length} 迁移
+									{monitorRun.monitor.n_errors > 0 ? ` · ${monitorRun.monitor.n_errors} 失败` : ''}
+								</span>
+							)}
+							{monitorRun.error && <span className="truncate text-danger" title={monitorRun.error}>{monitorRun.error}</span>}
+						</div>
+					)}
+					<div className="max-h-40 space-y-1 overflow-y-auto">
+						{monitorItems.map(item => {
+							const meta = FACTOR_STATUS_META[item.suggested_status] ?? FACTOR_STATUS_META.draft
+							return (
+								<div key={item.factor_id}
+									title={item.error || item.reason || `${item.label} (${item.factor_id})`}
+									className="flex items-center gap-1.5 rounded-btn bg-base/30 px-2 py-1 text-[10px]">
+									<span className={`h-1.5 w-1.5 shrink-0 rounded-full ${item.error ? 'bg-danger' : meta.dot}`} />
+									<span className="min-w-0 flex-1 truncate text-secondary">{item.label}</span>
+									{item.error ? (
+										<span className="shrink-0 text-[9px] text-danger">失败</span>
+									) : (
+										<>
+											<span className="shrink-0 font-mono text-[9px] text-muted">IC {formatNumber(item.ic_latest, 3)}</span>
+											<span className="shrink-0 font-mono text-[9px] text-muted">均值 {formatNumber(item.rolling_mean, 3)}</span>
+											<span className={`shrink-0 text-[9px] ${meta.text}`}>
+												{meta.label}
+												{item.suggested_status !== item.status ? '*' : ''}
+											</span>
+										</>
+									)}
+								</div>
+							)
+						})}
+						{monitorRunsQuery.isError && <div className="text-[9px] text-danger">监控运行加载失败</div>}
+						{!monitorRunsQuery.isLoading && !monitorRunsQuery.isError && !monitorInList &&
+							<div className="text-[9px] text-muted">暂无监控运行: 已发布模型 (激活/观察/退役) 每日盘后自动回填。</div>}
+					</div>
+					<p className="mt-1.5 text-[9px] leading-4 text-muted">
+						IC = 模型分 vs 已实现收益的日度 RankIC；阈值为经验值，* 表示本次决策发生迁移（悬停看原因）。退役模型停推理但持续评估，达标自动恢复。
+					</p>
 				</section>
 			</aside>
 

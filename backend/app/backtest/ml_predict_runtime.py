@@ -140,16 +140,37 @@ def run_ml_predict_runtime(
     # ------------------------------------------------------ 评分 + top-N
     _raise_if_cancelled(cancel_check)
     _emit({"phase": "predict", "label": "模型截面评分", "done": 0, "total": 1})
+    attributions: list[dict[str, Any]] = []
     if eligible.is_empty():
         scored = eligible.with_columns(pl.lit(None).cast(pl.Float64).alias("_score"))
     else:
         import lightgbm as lgb  # 懒加载: ML 栈只在预测 worker 里加载
+        import numpy as np
 
         booster = lgb.Booster(model_file=str(path))
-        preds = booster.predict(eligible.select(factor_names).to_numpy())
+        # P3: SHAP 全局归因 — pred_contrib 返回 (n, n_features+1), 末列 base value;
+        # score = 行内贡献之和 (与旧 predict 数值等价, 含 base value)。
+        contrib = booster.predict(
+            eligible.select(factor_names).to_numpy(), pred_contrib=True
+        )
+        preds = contrib.sum(axis=1)
         scored = eligible.with_columns(
             pl.Series("_score", preds, dtype=pl.Float64)
         )
+        # 归因只统计有效得分行 (与 scored 过滤同口径); top-10 按 mean(|SHAP|) 降序。
+        valid = contrib[np.isfinite(preds), : len(factor_names)]
+        if valid.shape[0]:
+            mean_abs = np.abs(valid).mean(axis=0)
+            mean_signed = valid.mean(axis=0)
+            order = np.argsort(-mean_abs)[:10]
+            attributions = [
+                {
+                    "feature": factor_names[int(i)],
+                    "mean_abs_shap": _finite(float(mean_abs[i])),
+                    "mean_shap": _finite(float(mean_signed[i])),
+                }
+                for i in order
+            ]
     scored = scored.filter(
         pl.col("_score").is_not_null() & pl.col("_score").is_finite()
     )
@@ -183,6 +204,7 @@ def run_ml_predict_runtime(
             "coverage": _finite(n_scored / n_symbols if n_symbols else 0.0),
         },
         "items": items,
+        "attributions": attributions,
         "elapsed_ms": int((time.perf_counter() - t0) * 1000),
     }
     _emit({

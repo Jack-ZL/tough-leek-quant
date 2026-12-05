@@ -180,6 +180,9 @@ export const QK = {
 	mlTrainRun: (id: string) => ['backtest-ml-train-run', id] as const,
 	mlPredictRuns: ['backtest-ml-predict-runs'] as const,
 	mlPredictRun: (id: string) => ['backtest-ml-predict-run', id] as const,
+	mlMonitorRuns: ['backtest-ml-monitor-runs'] as const,
+	mlMonitorRun: (id: string) => ['backtest-ml-monitor-run', id] as const,
+	mlFactorProfile: (id: string) => ['ml-factor-profile', id] as const,
 	labReport: ['backtest-lab-report'] as const,
 	researchCandidates: ['research-candidates'] as const,
 	strategyLinkOptions: (assetType?: 'stock' | 'etf') => assetType
