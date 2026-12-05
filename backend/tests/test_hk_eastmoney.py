@@ -470,6 +470,7 @@ def test_instrument_rows_schema():
     assert row["listing_date"] == date(2004, 6, 16)
     assert row["total_shares"] == 9190000000
     assert row["industry"] == "互动媒体及服务"
+    assert row["industry_path"] is None, "clist 只有扁平 f100, 四级路径仅 F10 概况那一路有值"
     assert row["is_cny_counter"] is False
 
 
@@ -490,7 +491,7 @@ def test_first_twelve_columns_match_a_share_instruments_schema():
     assert list(hk.HK_INSTRUMENT_COLUMNS[:len(a_share_cols)]) == a_share_cols
     # 港股专有列必须全部在尾部
     assert set(hk.HK_INSTRUMENT_COLUMNS[len(a_share_cols):]) == {
-        "lot_size", "industry", "is_cny_counter", "hkd_counter",
+        "lot_size", "industry", "industry_path", "is_cny_counter", "hkd_counter",
     }
 
 

@@ -35,7 +35,7 @@ def _profile(code: str, name: str, *, industry: str | None = "软件服务",
     """最小可用的 F10 概况行 (``RPT_HKF10_INFO_ORGPROFILE``, 35 列里只填用到的)。
 
     PR6 换源后的**主**fixture; ``_row`` (clist) 保留是因为下面多数测试测的是
-    服务层落库/防掏空行为, 用哪个映射器造行都一样 (两者输出同一套 16 列契约)。
+    服务层落库/防掏空行为, 用哪个映射器造行都一样 (两者输出同一套 17 列契约)。
     """
     return {
         "SECUCODE": f"{code}.HK",
@@ -299,6 +299,35 @@ def test_null_industry_is_filled_from_history(tmp_path, patched_fetch):
     assert df["industry"].to_list() == ["互动媒体及服务"], "未从历史补回"
 
 
+def test_industry_path_survives_clist_fallback_resync(tmp_path, patched_fetch):
+    """🔴 clist 回退路径重同步 (industry_path 恒 None) 时, F10 的四级路径必须从历史保留。
+
+    否则封禁解除后走一次回退重同步, 就会把轮动的四级下钻掏空 —— 前端四个按钮
+    还在, 每层却静默退回单层。
+    """
+    out = tmp_path / sync_hk.HK_INSTRUMENT_RELPATH
+    out.parent.mkdir(parents=True, exist_ok=True)
+    path = "通讯服务-媒体与娱乐-互动媒体与服务-互动媒体与服务"
+    atomic_write_parquet(pl.DataFrame({
+        "symbol": ["00700.HK"],
+        "name": ["腾讯控股"],
+        "industry": ["软件服务"],
+        "industry_path": [path],
+        "listing_date": [None],
+        "total_shares": [None],
+        "float_shares": [None],
+        "tick_size": [None],
+    }), out)
+
+    rows = hk.hk_instrument_rows([_row("00700", "腾讯控股", 389.0)])
+    assert rows[0]["industry_path"] is None, "前置条件: clist 不提供四级层级"
+    patched_fetch["rows"] = rows
+
+    sync_hk.sync_instruments_hk(tmp_path)
+    df = _read(tmp_path)
+    assert df["industry_path"].to_list() == [path], "未从历史补回"
+
+
 def test_preserve_fields_covers_hk_specific_columns():
     """港股补全字段集必须含 industry 与 lot_size, 且不含恒 None 的涨跌停两列。
 
@@ -312,6 +341,9 @@ def test_preserve_fields_covers_hk_specific_columns():
     ``app.market.HK_RULES.has_price_limit=False``), 故继续排除。
     """
     assert "industry" in sync_hk._HK_PRESERVE_FIELDS
+    assert "industry_path" in sync_hk._HK_PRESERVE_FIELDS, (
+        "INDUSTRY_TYPE 与 BELONG_INDUSTRY 同属东财行业字段, 同样可能偶发 '-'"
+    )
     assert "lot_size" in sync_hk._HK_PRESERVE_FIELDS
     for col in ("limit_up", "limit_down"):
         assert col not in sync_hk._HK_PRESERVE_FIELDS

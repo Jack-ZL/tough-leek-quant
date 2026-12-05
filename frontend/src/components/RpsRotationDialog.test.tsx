@@ -5,10 +5,10 @@
  * 钉的是「控件与文案按市场取表 (lib/board-market-support.ts 的 ROTATION_SUPPORT)」
  * 这条契约, 而不是矩阵渲染细节 —— 后者由后端 tests/test_rps_rotation_hk.py 覆盖。
  *
- * 🔴 这里最有价值的两条断言是**否定式**的:
- *   港股态不渲染 1/2/3 级选择器 (恒生行业单层, 后端忽略 level);
+ * 🔴 这里最有价值的断言:
+ *   层级按钮个数 = 表里的路径层数 (A 股 3, 港股 4, 不许写死 [1,2,3]);
  *   港股态不渲染「生成分析」按钮 (无大盘背景源, 后端会 fail-closed)。
- * 两个控件留着都不会报错, 只会让用户点了没反应 / 拿到一条 error 事件,
+ * 控件与市场能力失配不会报错, 只会让用户点了没反应 / 拿到一条 error 事件,
  * 属于「静默退化」, 靠肉眼 review 很难每次都拦住。
  */
 import { act } from 'react'
@@ -102,9 +102,9 @@ const text = () => host.textContent ?? ''
 const buttons = () => [...host.querySelectorAll('button')].map(b => b.textContent?.trim() ?? '')
 
 describe('🔴 请求必须带上市场 (串市场比报错难查得多)', () => {
-  it('港股: api.rpsRotation 收到 market=HK 且 level=undefined', async () => {
+  it('港股行业: api.rpsRotation 收到 market=HK 且默认 2 级 (industry_path 四级路径)', async () => {
     await mount('HK')
-    expect(apiMock.rpsRotation).toHaveBeenCalledWith(12, 'industry', undefined, 'HK')
+    expect(apiMock.rpsRotation).toHaveBeenCalledWith(12, 'industry', 2, 'HK')
   })
 
   it('A 股行业: 默认 2 级, market=CN', async () => {
@@ -135,14 +135,15 @@ describe('🔴 请求必须带上市场 (串市场比报错难查得多)', () =>
 })
 
 describe('行业层级选择器: 只在「行业名分层」的市场渲染', () => {
-  it('A 股行业: 渲染 1/2/3 级', async () => {
+  it('A 股行业: 渲染 1/2/3 级, 不渲染 4 级 (按钮个数 = 表里的路径层数)', async () => {
     await mount('CN')
     for (const lv of ['1级', '2级', '3级']) expect(buttons()).toContain(lv)
+    expect(buttons()).not.toContain('4级')
   })
 
-  it('港股行业: 不渲染 (恒生行业单层, 后端 _rotation_hk 忽略 level)', async () => {
+  it('港股行业: 渲染 1/2/3/4 级 (industry_path 四级路径)', async () => {
     await mount('HK')
-    for (const lv of ['1级', '2级', '3级']) expect(buttons()).not.toContain(lv)
+    for (const lv of ['1级', '2级', '3级', '4级']) expect(buttons()).toContain(lv)
   })
 
   it('A 股概念: 不渲染 (kind 不是 industry)', async () => {

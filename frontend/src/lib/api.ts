@@ -6098,7 +6098,8 @@ export const api = {
 	// 概念/行业涨幅轮动矩阵: 每列(日期)各自把所有维度成员按当天涨幅从高到低排序。
 	// 🔴 market **必填且无默认值** (同 marketSnapshot): 缺省值会让「忘了传市场」静默
 	// 变成按 A 股算, 港股页面渲染出 A 股概念矩阵 —— 那是串市场, 比报错难查得多。
-	// level 传 undefined 表示不拆层 (港股恒生行业是单层分类, 恒传 undefined)。
+	// level 传 undefined 表示不拆层 (用原始全路径名); A 股 1/2/3 级, 港股 1-4 级
+	// (industry_path 四级路径, 缺值后端逐行回退扁平恒生行业)。
 	rpsRotation: (days: number, kind: 'concept' | 'industry', level: number | undefined, market: Market) =>
 		request<RpsRotationData>(`/api/rps/rotation?days=${days}&market=${market}&kind=${kind}${level ? `&level=${level}` : ''}`),
 

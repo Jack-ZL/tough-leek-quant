@@ -256,9 +256,69 @@ def _build_sentiment_detail_block(overview: dict, regime_row: dict | None) -> st
     return "\n".join(lines)
 
 
+def _build_hk_sentiment_context(repo) -> str:
+    """港股情绪参考段 (VHSI 档位 + 人气榜头部名次), 失败/缺数据返回空串不影响复盘。
+
+    与龙虎榜/风向标摘要同一 fail-soft 取舍, 但两段**各自独立降级**:
+    - VHSI 走 hk_volatility 同一口径 (本地 kline_hk_index_daily 视图)。未同步/
+      样本不足 (insufficient_history) 时该段整体跳过 —— 不注入没有统计意义的
+      相对标尺 (fail closed 由 hk_volatility 保证, 这里只消费结论)。
+    - 人气榜走 hk_hot_rank 同一口径 (纯上游实时快照, 不落库)。上游失败/空榜
+      跳过该段。人气榜是**实时关注度**, calc_time 随段标注, 不得被当作复盘日
+      数据; VHSI 的数据日期/样本窗口同样标注 (港股交易日历与 A 股不同)。
+    人气榜只取前 10 名 (token 预算: 全量 100 名太长, 头部足够表达关注度)。
+    """
+    lines: list[str] = []
+    try:
+        from app.services.hk_volatility import hk_volatility
+
+        vol = hk_volatility(repo)
+        if not vol.insufficient_history and vol.level is not None:
+            chg = f"({_fmt_pct(vol.change_pct_1d)})" if vol.change_pct_1d is not None else ""
+            seg = (
+                f"- VHSI(恒指波指): {vol.level:.2f}{chg}, "
+                f"处样本 {vol.percentile:.1f}% 分位 → {vol.regime_label}"
+            )
+            if vol.streak_days is not None:
+                seg += f", 连续 {vol.streak_days} 天"
+            seg += (
+                f" (数据日期 {vol.as_of}, 样本 {vol.sample_days} 个交易日"
+                f" {vol.sample_start}~{vol.sample_end}; 点位即年化隐含波动率百分点)"
+            )
+            lines.append(seg)
+    except Exception:  # noqa: BLE001 — 港股段失败不影响 A 股复盘
+        logger.debug("market recap: VHSI 段构建失败 (soft)", exc_info=True)
+    try:
+        from app.services.hk_hot_rank import hk_hot_rank
+
+        rank = hk_hot_rank(data_dir=repo.store.data_dir)
+        if rank.count:
+            items = rank.items.head(10).to_dicts()
+            segs = []
+            for it in items:
+                name = it.get("name") or it.get("symbol")
+                rc = it.get("rank_change")
+                rc_s = f",名次{rc:+d}" if rc else ""
+                segs.append(f"{it['rank']}.{name}({it['symbol']}{rc_s})")
+            denom = f", 全市场 {rank.market_all_count} 只参与排名" if rank.market_all_count else ""
+            snap = f", 快照时刻 {rank.calc_time}" if rank.calc_time else ""
+            lines.append(
+                f"- 人气榜前{len(items)}(实时关注度{denom}{snap}): " + "、".join(segs)
+            )
+    except Exception:  # noqa: BLE001 — 上游失败/限流不得阻塞复盘
+        logger.debug("market recap: 人气榜段构建失败 (soft)", exc_info=True)
+    if not lines:
+        return ""
+    return "\n".join([
+        "(跨市场参照, 数据时刻与 A 股复盘日可能不同; 仅供「资金与情绪」一节客观引用, 不展开港股复盘)",
+        *lines,
+    ])
+
+
 def _build_user_prompt(overview: dict, news: list[dict], focus: str, lhb_context: str = "",
                        bench_context: str = "", scorecard_context: str = "",
-                       quality_context: str = "", regime_row: dict | None = None) -> str:
+                       quality_context: str = "", regime_row: dict | None = None,
+                       hk_context: str = "") -> str:
     """构建用户消息:复盘日期 + 市场数据精简切片 + 龙虎榜(可选) + 盘前风向标(可选) + 新闻 + 关注点。
 
     scorecard_context (P0-7): AI 历史战绩块, 由 ai_scorecard.prompt_line() 生成,
@@ -268,6 +328,8 @@ def _build_user_prompt(overview: dict, news: list[dict], focus: str, lhb_context
     生成, 体检干净时空串不注入; 放用户提示词的原因同上。
     regime_row (P1-19): regime 日表当复盘日的行, 供情绪细粒度统计块(分档晋级率/
     涨停溢价/亏钱效应); None 时该块只保留来自 overview 的行业集中度段。
+    hk_context: 港股情绪参考段(VHSI/人气榜), 由 _build_hk_sentiment_context 生成,
+    空串整节不注入。
     """
     as_of = overview.get("as_of") or "今日"
 
@@ -287,6 +349,10 @@ def _build_user_prompt(overview: dict, news: list[dict], focus: str, lhb_context
     sentiment_detail = _build_sentiment_detail_block(overview, regime_row)
     if sentiment_detail:
         parts.extend(["", "## 情绪细粒度统计", sentiment_detail])
+
+    # 港股情绪参考 (VHSI/人气榜): 跨市场参照, 空串整节不出现
+    if hk_context:
+        parts.extend(["", "## 港股情绪参考", hk_context])
 
     parts.extend([
         "",
@@ -472,10 +538,15 @@ async def recap_market_stream(
         if regime_row:
             audit_inputs.append(ai_audit.add_input(repo.store.data_dir, audit_id, "regime",
                                                    regime_row, as_of=as_of_str))
+        # 港股情绪参考 (VHSI/人气榜): 构建器内部逐段 fail-soft, 缺数据/上游失败 → 空串
+        hk_ctx = _build_hk_sentiment_context(repo)
+        if hk_ctx:
+            audit_inputs.append(ai_audit.add_input(repo.store.data_dir, audit_id, "hk_sentiment",
+                                                   hk_ctx, as_of=as_of_str))
         user_prompt = _build_user_prompt(overview, news or [], focus, lhb_ctx, bench_ctx,
                                          scorecard_context=scorecard_ctx,
                                          quality_context=quality_ctx,
-                                         regime_row=regime_row)
+                                         regime_row=regime_row, hk_context=hk_ctx)
 
         # 数字忠实度闸门 (docs/ai-number-fidelity-plan.md): 白名单 = 结构化数据
         # (overview/news, 形态族双口径) + prompt 成品文本 (含龙虎榜/风向标上下文)。

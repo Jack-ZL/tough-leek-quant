@@ -63,7 +63,8 @@ export function RpsRotationDialog({ onClose, kind = 'concept', market }: Props) 
 	const [days, setDays] = useState(DEFAULT_DAYS)
 	const [reversed, setReversed] = useState(false)        // false=高→低, true=低→高
 	const [selected, setSelected] = useState<string | null>(null)  // 点中的成员名, 高亮追踪
-	// 行业层级(仅 industry 且该市场行业名分层): 1/2/3 级, 默认 2 级。其余情况为 0 不生效。
+	// 行业层级(仅 industry 且该市场行业名分层): A 股 1/2/3 级, 港股 1-4 级, 默认 2 级。
+	// 其余情况为 0 不生效。
 	const showLevels = kind === 'industry' && support.industryLevels
 	const [level, setLevel] = useState<number>(showLevels ? 2 : 0)
 
@@ -232,11 +233,11 @@ export function RpsRotationDialog({ onClose, kind = 'concept', market }: Props) 
 					<span className="text-[11px] text-muted">
 						{conceptCount > 0 ? `${dates.length} 天 · ${conceptCount} 个${dimLabel}` : '暂无数据'}
 					</span>
-					{/* 行业层级选择器: 1/2/3 级, 默认 2 级。仅「行业维度 + 该市场行业名分层」时显示
-					    (恒生行业是单层分类, 无 "-" 可拆 → 表里 industryLevels=false) */}
+					{/* 行业层级选择器: 按钮个数 = 表里的路径层数 (A 股 3, 港股 4), 默认 2 级。
+					    仅「行业维度 + 该市场行业名分层」时显示 (industryLevels 是唯一开关) */}
 					{showLevels && (
 						<div className="ml-1 flex items-center rounded-btn border border-border bg-base/60 p-0.5">
-							{[1, 2, 3].map(lv => (
+							{Array.from({ length: support.industryLevelCount }, (_, i) => i + 1).map(lv => (
 								<button
 									key={lv}
 									onClick={() => {

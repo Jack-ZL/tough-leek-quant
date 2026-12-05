@@ -87,6 +87,8 @@ async def test_stream_passes_custom_prompt_to_llm(monkeypatch, tmp_path):
     monkeypatch.setattr(
         "app.services.auction_benchmark.build_recap_context", lambda data_dir: "",
     )
+    # 港股情绪段含人气榜纯上游实时读, 单测必须挡掉网络 (与龙虎榜/风向标同理)
+    monkeypatch.setattr(market_recap, "_build_hk_sentiment_context", lambda repo: "")
 
     captured: list[list[dict]] = []
 

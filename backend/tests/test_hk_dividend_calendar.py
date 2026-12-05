@@ -294,6 +294,75 @@ def test_parse_rows_sorts_by_ex_date_then_symbol():
 
 
 # ---------------------------------------------------------------------------
+# 插件层: 多行派息日 (现金+送股组合分派, DIVIDEND_DATE 写成多行)
+# ---------------------------------------------------------------------------
+
+def test_parse_rows_multiline_pay_date_prefers_cash_line():
+    """``DIVIDEND_DATE='现金：2026-08-10\\n送股：2026-08-03'`` → 取**现金行**日期。
+
+    现金行 (08-10) 晚于送股行 (08-03), 故「取现金」与「取最早」给出不同答案 ——
+    本用例钉住的是**取现金**: 日历展示的派息日是现金派付日, 不是送股到账日。
+    除净日 / 方案文本均正常, 整行保留且金额照常解析。
+    """
+    rows = [_row("00659.HK", "2026-07-15", pay="现金：2026-08-10\n送股：2026-08-03")]
+    out = hkd.parse_hk_dividend_rows(
+        rows, start=dt.date(2026, 7, 1), end=dt.date(2026, 8, 31)
+    )
+    assert len(out) == 1
+    assert out[0].pay_date == dt.date(2026, 8, 10)
+    assert out[0].parsed is True
+    assert out[0].dividend_hkd == 1.0
+
+
+def test_parse_rows_multiline_pay_date_no_cash_line_takes_earliest():
+    """无「现金」行时取所有可解析行里**最早**的日期 (2026-08-05 早于 08-10)。"""
+    rows = [_row("03636.HK", "2026-07-15", pay="送股：2026-08-10\n红股：2026-08-05")]
+    out = hkd.parse_hk_dividend_rows(
+        rows, start=dt.date(2026, 7, 1), end=dt.date(2026, 8, 31)
+    )
+    assert len(out) == 1
+    assert out[0].pay_date == dt.date(2026, 8, 5)
+
+
+def test_parse_rows_multiline_pay_date_accepts_slash_format():
+    """多行里的日期也可能是斜杠格式 —— 与单行同一纪律, 两种分隔符都接受。"""
+    rows = [_row("01709.HK", "2026-07-15", pay="现金：2026/08/10\n送股：2026/08/10")]
+    out = hkd.parse_hk_dividend_rows(
+        rows, start=dt.date(2026, 7, 1), end=dt.date(2026, 8, 31)
+    )
+    assert len(out) == 1
+    assert out[0].pay_date == dt.date(2026, 8, 10)
+
+
+def test_parse_rows_multiline_pay_date_unparseable_keeps_row_null_pay(caplog):
+    """多行整串都解析不出 → 派息日置 null 但**整行保留** (除净日是事实), 且告警
+    文案说的是「派息日」而**非**误报「除净日」。"""
+    rows = [_row("02768.HK", "2026-07-15", pay="现金：待定\n送股：待定")]
+    with caplog.at_level("WARNING", logger="app.plugins.eastmoney.hk_dividend"):
+        out = hkd.parse_hk_dividend_rows(
+            rows, start=dt.date(2026, 7, 1), end=dt.date(2026, 8, 31)
+        )
+    assert len(out) == 1
+    assert out[0].pay_date is None
+    assert out[0].ex_date == dt.date(2026, 7, 15)
+    msgs = [r.getMessage() for r in caplog.records]
+    assert any("派息日" in m for m in msgs)
+    assert not any("除净日" in m for m in msgs)
+
+
+def test_parse_ex_date_warning_label_per_field(caplog):
+    """同一解析器供三个日期字段复用, 告警文案按 ``label`` 区分, 不再一律「除净日」。"""
+    with caplog.at_level("WARNING", logger="app.plugins.eastmoney.hk_dividend"):
+        assert hkd._parse_ex_date("待定") is None
+        assert hkd._parse_ex_date("待定", label="派息日") is None
+        assert hkd._parse_ex_date("待定", label="公告日") is None
+    msgs = [r.getMessage() for r in caplog.records]
+    assert any("除净日" in m for m in msgs)
+    assert any("派息日" in m for m in msgs)
+    assert any("公告日" in m for m in msgs)
+
+
+# ---------------------------------------------------------------------------
 # 服务层: schema / 股息率单位 / fail-closed
 # ---------------------------------------------------------------------------
 

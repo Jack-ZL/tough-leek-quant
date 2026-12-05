@@ -6,9 +6,10 @@
    A 股 enriched 缓存 —— 港股不进 unified 视图 (``test_unified_views_exclude_hk``),
    一旦「简化」成复用 ``_change_pct_range`` 就会静默返回 A 股涨跌幅, 症状是港股
    轮动矩阵里全是 A 股概念名, 比报错难查得多。
-2. **恒生行业是唯一维度**。港股没有概念数据源, ``kind=concept`` 必须 fail-closed
-   返回空矩阵而不是拿 A 股概念成分去套港股代码; 恒生行业是单层分类, ``level``
-   传 1/2/3 必须得到同一份结果。
+2. **行业是唯一维度**。港股没有概念数据源, ``kind=concept`` 必须 fail-closed
+   返回空矩阵而不是拿 A 股概念成分去套港股代码; 行业优先取 ``industry_path``
+   四级路径 (``level`` 1-4 拆层), 缺列/空值**逐行**回退扁平恒生行业 ——
+   扁平名无 "-" 可拆, 各 level 结果相同 (旧维表 fail soft)。
 3. **能力位而不是市场名**。``/api/sector-rotation`` (无分钟K源) 与
    ``/api/rps/rotation-analyze`` (无大盘背景源) 的拒绝判据来自
    ``MarketTradingRules.has_minute_bars`` / ``has_market_overview``, 由
@@ -219,12 +220,12 @@ def test_hk_rotation_excludes_cny_counter(tmp_path):
     assert out["concept_count"] == 2
 
 
-@pytest.mark.parametrize("level", [1, 2, 3, None])
-def test_hk_rotation_ignores_level(tmp_path, level):
-    """恒生行业是单层分类, 没有 "一级-二级-三级" 路径可拆 → level 无意义。
+@pytest.mark.parametrize("level", [1, 2, 3, 4, None])
+def test_hk_rotation_flat_industry_same_across_levels(tmp_path, level):
+    """旧维表 (无 ``industry_path`` 列) → 回退扁平恒生行业, 各 level 同一份结果。
 
-    🔴 四个取值必须给出**同一份**结果: 若哪天有人给港股接上拆层逻辑, 恒生行业名
-    会被 ``str.split("-")`` 切碎 (行业名本身可能含 "-"), 矩阵会静默变成一堆碎片。
+    🔴 这是加列前的行为 pin: 扁平恒生行业名不含 "-", 拆层等于自身。若回退被
+    「简化」成丢弃无路径的行, 未重同步维表的部署会整张矩阵变空。
     """
     repo = KlineRepository(DataStore(tmp_path))
     _seed_two_industries(tmp_path)
@@ -233,6 +234,100 @@ def test_hk_rotation_ignores_level(tmp_path, level):
 
     baseline = rps_rotation.build_rps_rotation(repo, 12, "industry", None, market=Market.HK)
     assert out == baseline
+
+
+# ================================================================
+# industry_path 四级下钻 (东财 F10 INDUSTRY_TYPE)
+# ================================================================
+
+
+def _seed_path_industries(root: Path, *, null_path_symbols: tuple[str, ...] = ()) -> None:
+    """两条四级路径: 通讯服务-媒体与娱乐-互动媒体与服务-互动媒体与服务 (+4%, +2%)
+    与 金融-银行-综合银行-综合银行 (+1%, -1%)。
+
+    ``null_path_symbols`` 里的标的 ``industry_path`` 置 None —— 模拟上游
+    INDUSTRY_TYPE 缺值, 该行必须回退扁平 ``industry`` 而不是被丢弃。
+    """
+    recs = (_series("00700.HK", 0.04) + _series("09988.HK", 0.02)
+            + _series("00005.HK", 0.01) + _series("01398.HK", -0.01))
+    _seed_enriched(root, _HK_DIR, recs)
+    paths = {
+        "00700.HK": ("资讯科技器材", "通讯服务-媒体与娱乐-互动媒体与服务-互动媒体与服务"),
+        "09988.HK": ("资讯科技器材", "通讯服务-媒体与娱乐-互动媒体与服务-互动媒体与服务"),
+        "00005.HK": ("银行", "金融-银行-综合银行-综合银行"),
+        "01398.HK": ("银行", "金融-银行-综合银行-综合银行"),
+    }
+    rows = []
+    for sym, (flat, path) in paths.items():
+        row = _dim(sym, sym, flat)
+        row["industry_path"] = None if sym in null_path_symbols else path
+        rows.append(row)
+    _seed_hk_dim(root, rows)
+
+
+@pytest.mark.parametrize("level,expected", [
+    (1, {"通讯服务": 0.03, "金融": 0.0}),
+    (2, {"媒体与娱乐": 0.03, "银行": 0.0}),
+    (3, {"互动媒体与服务": 0.03, "综合银行": 0.0}),
+    (4, {"互动媒体与服务": 0.03, "综合银行": 0.0}),
+])
+def test_hk_rotation_splits_industry_path_by_level(tmp_path, level, expected):
+    """四级路径按 "-" 拆层聚合, 与 A 股共用 _matrix_from_joined 的口径。
+
+    🔴 level=1 若仍返回扁平恒生行业 (资讯科技器材/银行), 说明 industry_path
+    没被读进来 —— 前端四个按钮会显示但每层结果相同, 静默失效。
+    """
+    repo = KlineRepository(DataStore(tmp_path))
+    _seed_path_industries(tmp_path)
+
+    out = rps_rotation.build_rps_rotation(repo, 12, "industry", level, market=Market.HK)
+
+    top = dict(out["columns"][_D0.isoformat()])
+    assert set(top) == set(expected)
+    for name, pct in expected.items():
+        assert top[name] == pytest.approx(pct, abs=1e-9), name
+    assert out["concept_count"] == 2, "去重路径数 (两条四级路径)"
+
+
+def test_hk_rotation_level_none_uses_full_path(tmp_path):
+    """level=None 用原始全路径名 (与 A 股同口径), 不是扁平行业。"""
+    repo = KlineRepository(DataStore(tmp_path))
+    _seed_path_industries(tmp_path)
+
+    out = rps_rotation.build_rps_rotation(repo, 12, "industry", None, market=Market.HK)
+
+    names = {n for n, _ in out["columns"][_D0.isoformat()]}
+    assert names == {
+        "通讯服务-媒体与娱乐-互动媒体与服务-互动媒体与服务",
+        "金融-银行-综合银行-综合银行",
+    }
+
+
+def test_hk_rotation_null_path_falls_back_per_row(tmp_path):
+    """🔴 逐行回退: 缺路径的行用扁平行业, 有路径的行照常拆层, 不整列二选一。"""
+    repo = KlineRepository(DataStore(tmp_path))
+    _seed_path_industries(tmp_path, null_path_symbols=("00005.HK", "01398.HK"))
+
+    out = rps_rotation.build_rps_rotation(repo, 12, "industry", 1, market=Market.HK)
+
+    top = dict(out["columns"][_D0.isoformat()])
+    assert top == {
+        "通讯服务": pytest.approx(0.03, abs=1e-9),
+        "银行": pytest.approx(0.0, abs=1e-9),  # 两行缺路径 → 扁平 "银行"
+    }, "缺路径的行不得被丢弃, 也不得把有路径的行一起退回扁平"
+
+
+def test_hk_rotation_levels_have_distinct_cache_keys(tmp_path):
+    """不同 level 各占一条结果缓存 —— 键里漏掉 level 会「先请求哪层就永远哪层」。"""
+    repo = KlineRepository(DataStore(tmp_path))
+    _seed_path_industries(tmp_path)
+
+    lv1 = rps_rotation.build_rps_rotation(repo, 12, "industry", 1, market=Market.HK)
+    lv2 = rps_rotation.build_rps_rotation(repo, 12, "industry", 2, market=Market.HK)
+
+    assert lv1 != lv2
+    assert len(rps_rotation._cache) == 2
+    assert rps_rotation.build_rps_rotation(repo, 12, "industry", 1, market=Market.HK) == lv1
 
 
 def test_hk_concept_fails_closed(tmp_path):
@@ -420,6 +515,19 @@ def test_rotation_endpoint_hk_industry(env):
     assert body["concept_count"] == 2
     assert body["dates"][0] == _D0.isoformat()
     assert body["columns"][_D0.isoformat()][0][0] == "资讯科技器材"
+
+
+def test_rotation_endpoint_hk_accepts_level_4(env):
+    """港股行业是四级路径 → API level 上限必须放到 4 (A 股 3 级不受影响)。"""
+    client, _repo, tmp_path = env
+    _seed_path_industries(tmp_path)
+
+    resp = client.get("/api/rps/rotation",
+                      params={"market": "HK", "kind": "industry", "level": 4})
+
+    assert resp.status_code == 200
+    names = {n for n, _ in resp.json()["columns"][_D0.isoformat()]}
+    assert names == {"互动媒体与服务", "综合银行"}
 
 
 def test_rotation_endpoint_accepts_lowercase_market(env):

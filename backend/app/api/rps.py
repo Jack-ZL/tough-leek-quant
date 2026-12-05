@@ -4,8 +4,9 @@
 排名矩阵:每列(日期)各自把所有概念按当天涨幅从高到低排序。
 
 市场支持 (CONTRIBUTING §4 fail closed):
-  - ``GET /rotation``: A 股概念/行业, 港股**仅恒生行业** (港股无概念数据源,
-    服务层返回空矩阵; ``level`` 对港股无意义, 被忽略)。
+  - ``GET /rotation``: A 股概念/行业, 港股**仅行业** (港股无概念数据源,
+    服务层返回空矩阵; ``level`` 按 ``industry_path`` 四级路径拆层,
+    缺路径回退扁平恒生行业)。
   - ``POST /rotation-analyze``: **仅 A 股**。AI 分析要拼大盘背景, 而大盘背景只有
     A 股源, 港股走这条链会变成串市场拼接 —— 见
     ``services/concept_rotation_analyzer.py`` 模块注释。
@@ -48,7 +49,7 @@ def get_rotation(
     request: Request,
     days: int = Query(12, ge=7, le=30, description="最近 N 个交易日(7-30)"),
     kind: str = Query("concept", pattern="concept|industry", description="维度: concept 概念 / industry 行业"),
-    level: int | None = Query(None, ge=1, le=3, description="行业层级(仅 kind=industry): 1/2/3 级; 港股忽略"),
+    level: int | None = Query(None, ge=1, le=4, description="行业层级(仅 kind=industry): A 股 1/2/3 级, 港股 1-4 级(industry_path 四级路径)"),
     # 🔴 用 Annotated 而不是 `market: str | None = Query(None)`: 后者的**默认值是
     # Query 对象本身**, 直接调用端点函数(本仓库测试的既有做法)时 `market is None`
     # 恒假 → parse_market 认不出 → 一律 400 (同 api/screener.py:market_snapshot)。

@@ -113,6 +113,9 @@ def test_field_mapping():
     assert r["type"] == "stock"
     assert r["listing_date"] == date(2004, 6, 16)
     assert r["industry"] == "软件服务"
+    assert r["industry_path"] == "通讯服务-媒体与娱乐-互动媒体与服务-互动媒体与服务", (
+        "INDUSTRY_TYPE 四级路径原样落库 (供轮动矩阵按层聚合)"
+    )
     assert r["lot_size"] == 100
     assert r["total_shares"] == r["float_shares"] == 9_092_644_500
     # 344.0 落在 HKEX 价位表 [200, 500) → 0.2
@@ -251,11 +254,12 @@ def test_null_industry_rows_are_kept_but_warned(caplog):
 def test_placeholder_dash_is_cleaned_to_none():
     """东财缺值占位 ``'-'`` 不得进维表当成真实行业名/公司名。"""
     r = hk_profile.hk_profile_instrument_rows(
-        [_profile("00700", "-", BELONG_INDUSTRY="-")],
+        [_profile("00700", "-", BELONG_INDUSTRY="-", INDUSTRY_TYPE="-")],
     )[0]
 
     assert r["name"] is None
     assert r["industry"] is None
+    assert r["industry_path"] is None, "四级路径同样清洗, 读取端回退扁平 industry"
 
 
 # ---------------------------------------------------------------------------

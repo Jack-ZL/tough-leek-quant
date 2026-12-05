@@ -53,8 +53,12 @@ HK_INSTRUMENT_RELPATH = "instruments_hk/instruments_hk.parquet"
 #: 不该被一次维表重跑冲掉。
 #: **含** ``tick_size`` —— 它依赖腾讯快照的最新价, 闸门那一路若某只标的当轮无价
 #: (盘中临时停牌), 保留历史价位比写成 None 更接近事实。
+#: **含** ``industry_path`` —— F10 的 ``INDUSTRY_TYPE`` 与 ``BELONG_INDUSTRY``
+#: 同属东财行业字段, 同样可能偶发 ``'-'``; 不保留会让轮动的四级下钻在上游抽风
+#: 那天整批退回单层。旧维表无此列时 ``_preserve_instrument_fields`` 自动跳过。
 _HK_PRESERVE_FIELDS = (
     "listing_date", "total_shares", "float_shares", "tick_size", "industry", "lot_size",
+    "industry_path",
 )
 
 #: 本次拉取行数 / 历史维表行数 低于此比例 → 判定「拉取不完整」而非「大批退市」,

@@ -185,8 +185,11 @@ def parse_hk_dividend_plan(text: str | None) -> HkDividendPlan | None:
     return HkDividendPlan(dividend_hkd=dividend, bonus_ratio=bonus)
 
 
-def _parse_ex_date(value) -> date | None:
-    """``EX_DIVIDEND_DATE`` → :class:`date`; 为空或无法解析 → ``None``。
+def _parse_ex_date(value, *, label: str = "除净日") -> date | None:
+    """分红报表日期字段 → :class:`date`; 为空或无法解析 → ``None``。
+
+    供 ``EX_DIVIDEND_DATE`` / ``NOTICE_DATE`` / ``DIVIDEND_DATE`` 三处复用,
+    ``label`` 只影响告警文案 (除净日 / 公告日 / 派息日), 不影响解析口径。
 
     🔴 上游**同一份报表里两种日期格式并存**: ``NOTICE_DATE`` 是
     ``'2026-10-14 00:00:00'`` (横杠 + 时间尾巴), 而 ``EX_DIVIDEND_DATE`` /
@@ -196,17 +199,40 @@ def _parse_ex_date(value) -> date | None:
     复权因子库空着却把标的记进 ``coverage.json`` 的 covered (fail open), 下游
     ``close == raw_close`` 且**不报错**。故两种分隔符都接受 —— 与
     :mod:`app.plugins.tencent.hk_spot` 处理港股时间戳同一纪律 (那边也是斜杠)。
+
+    🔴 **多行格式** (2026-12-05 实测): 「现金+送股」组合分派时 ``DIVIDEND_DATE``
+    写成多行 (``现金：2026-08-10`` 与 ``送股：2026-08-10`` 各占一行, 换行分隔)。
+    取**「现金」行**的日期 —— 日历展示的派息日是现金派付日; 无现金行则取所有可
+    解析行里**最早**的日期。整串都解析不出才 warn + 返回 ``None``。这些行的
+    ``EX_DIVIDEND_DATE`` / ``PLAN_EXPLAIN`` 均正常, 故复权链不受影响, 受损的只是
+    派息日展示 (此前恒为 ``None``) 与一条误报「除净日」的告警。
     """
     if not value:
         return None
     s = str(value).strip()
     if not s:
         return None
+    if "\n" in s:
+        lines = [ln.strip() for ln in s.splitlines() if ln.strip()]
+        cash = [ln for ln in lines if ln.startswith("现金")]
+        parsed: list[date] = []
+        for ln in cash or lines:
+            m = re.search(r"\d{4}[-/]\d{1,2}[-/]\d{1,2}", ln)
+            if not m:
+                continue
+            try:
+                parsed.append(datetime.fromisoformat(m.group(0).replace("/", "-")).date())
+            except ValueError:
+                continue
+        if parsed:
+            return min(parsed)
+        logger.warning("港股分红%s无法解析, 跳过: %r", label, value)
+        return None
     try:
         # 先砍时间尾巴再统一分隔符; fromisoformat 接受纯日期串
         return datetime.fromisoformat(s[:19].replace("/", "-")).date()
     except ValueError:
-        logger.warning("港股分红除净日无法解析, 跳过: %r", value)
+        logger.warning("港股分红%s无法解析, 跳过: %r", label, value)
         return None
 
 
@@ -395,7 +421,7 @@ def parse_hk_dividend_rows(
             continue
 
         plan = row.get("PLAN_EXPLAIN")
-        notice = _parse_ex_date(row.get("NOTICE_DATE"))
+        notice = _parse_ex_date(row.get("NOTICE_DATE"), label="公告日")
         key = (symbol, ex, notice, str(plan or ""))
         if key in seen:
             continue
@@ -408,7 +434,7 @@ def parse_hk_dividend_rows(
             HkDividendEvent(
                 symbol=symbol,
                 ex_date=ex,
-                pay_date=_parse_ex_date(row.get("DIVIDEND_DATE")),
+                pay_date=_parse_ex_date(row.get("DIVIDEND_DATE"), label="派息日"),
                 notice_date=notice,
                 fiscal_year=str(year) if year not in (None, "") else None,
                 report_type=str(report_type) if report_type not in (None, "") else None,

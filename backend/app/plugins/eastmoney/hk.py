@@ -306,13 +306,14 @@ def map_hk_spot_row(row: dict, fetched_ms: int) -> dict | None:
 #: ``limit_up``/``limit_down`` 恒为 ``None`` —— 港股无涨跌停
 #: (``HK_RULES.has_price_limit=False``)。保留列而非删列是刻意的: 现有守卫按
 #: 「limit_up 为 0/null 即无限制」判定, null 是安全值; 删列反而会让共用代码分叉。
-#: 末尾 5 列是港股专有: ``lot_size`` / ``industry`` / ``is_cny_counter`` /
-#: ``hkd_counter`` / ``is_shsc``+``is_szsc`` (后两者待证券资料源接入, 见下)。
+#: 末尾 5 列是港股专有: ``lot_size`` / ``industry``(扁平恒生行业) /
+#: ``industry_path``(东财 F10 INDUSTRY_TYPE 四级路径, 仅 F10 概况那一路有值,
+#: clist 回退路径恒 None) / ``is_cny_counter`` / ``hkd_counter``。
 HK_INSTRUMENT_COLUMNS = (
     "symbol", "name", "code", "exchange", "region", "type",
     "listing_date", "total_shares", "float_shares", "tick_size",
     "limit_up", "limit_down",
-    "lot_size", "industry", "is_cny_counter", "hkd_counter",
+    "lot_size", "industry", "industry_path", "is_cny_counter", "hkd_counter",
 )
 
 
@@ -377,6 +378,8 @@ def hk_instrument_rows(rows: list[dict]) -> list[dict]:
             "limit_down": None,
             "lot_size": None,  # 东财 clist 不提供, 见 docstring
             "industry": _clean_text(row.get("f100")),
+            # clist 只有扁平 f100, 没有四级层级 → None (F10 概况那一路才有 INDUSTRY_TYPE)
+            "industry_path": None,
             "is_cny_counter": by_code,
             "hkd_counter": (hk_symbol(hkd) if by_code and hkd else None),
         })

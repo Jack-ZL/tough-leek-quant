@@ -15,9 +15,10 @@
 市场分派 (CONTRIBUTING §3.5「市场差异是数据不是控制流」):
   - A 股: 概念/行业都来自扩展数据 (``ExtConfigStore``), 行业名是 "一级-二级-三级"
     路径, 因此支持 ``level`` 拆层聚合。
-  - 港股: 只有**恒生行业**一个维度, 来自 ``instruments_hk`` 维表的 ``industry`` 列
-    (与行业板块页快照同源, 见 ``services/hk_enriched_read.py``); 概念**无数据源**,
-    fail-closed 返回空矩阵; 恒生行业是单层分类, ``level`` 无意义故忽略。
+  - 港股: 只有**行业**一个维度, 来自 ``instruments_hk`` 维表 —— 优先 ``industry_path``
+    (东财 F10 INDUSTRY_TYPE 四级路径, 支持 ``level`` 1-4 拆层), 缺值逐行回退扁平
+    恒生行业 ``industry`` (与行业板块页快照同源); 概念**无数据源**, fail-closed
+    返回空矩阵。
   两个市场共用 ``_matrix_from_joined`` 产出**同构**矩阵, 前端不按市场分叉渲染。
 """
 from __future__ import annotations
@@ -173,10 +174,15 @@ _HK_ROTATION_WARMUP_DAYS = 10
 
 
 def _load_hk_industry_map_df(data_dir: Path) -> tuple[pl.DataFrame, int]:
-    """构建并缓存港股 {symbol_upper → 恒生行业} 映射表。
+    """构建并缓存港股 {symbol_upper → 行业} 映射表。
 
     与 ``market_snapshot._snapshot_hk`` 同一套判据: 读 ``instruments_hk`` 维表,
     **排除人民币柜台** (同一公司两个柜台会把行业涨幅均值算重)。
+
+    行业列**逐行优先取四级路径 ``industry_path``** (东财 F10 INDUSTRY_TYPE,
+    形如 "通讯服务-媒体与娱乐-互动媒体与服务-互动媒体与服务"), 缺列/空值回退
+    扁平恒生行业 ``industry`` —— 旧维表未重同步时行为与加列前逐字一致,
+    扁平名无 "-" 可拆, 各 level 聚合结果相同 (fail soft)。
 
     返回 (map_df{_sym_up, industry}, 去重行业数); 维表缺失/无 industry 列时返回
     空帧 + 0, 由调用方 fail-closed。
@@ -196,10 +202,16 @@ def _load_hk_industry_map_df(data_dir: Path) -> tuple[pl.DataFrame, int]:
         df = inst
         if "is_cny_counter" in df.columns:
             df = df.filter(~pl.col("is_cny_counter").fill_null(False))
+        industry_expr = pl.col("industry").cast(pl.Utf8)
+        if "industry_path" in df.columns:
+            industry_expr = pl.coalesce(
+                pl.col("industry_path").cast(pl.Utf8).str.strip_chars().replace("", None),
+                industry_expr,
+            )
         df = (
             df.select(
                 pl.col("symbol").cast(pl.Utf8).str.to_uppercase().alias("_sym_up"),
-                pl.col("industry").cast(pl.Utf8).alias("industry"),
+                industry_expr.alias("industry"),
             )
             .filter(
                 pl.col("_sym_up").is_not_null()
@@ -234,7 +246,8 @@ def _matrix_from_joined(
     # 行业层级聚合: kind=industry 且指定 level 时, 把 "一级行业-二级行业-三级行业"
     # 拆分取对应层级(level=2 → "二级行业"), 同级下多个三级会合并。
     # 与 market_overview_builder._dimension_rank 的 level 口径完全一致。
-    # 港股传 level=None (恒生行业单层, 无 "-" 可拆), 这段直接跳过。
+    # level=None (不拆层, 用原始全路径名) 时这段直接跳过; 港股缺路径回退的
+    # 扁平恒生行业名无 "-" 可拆, 拆了也等于自身。
     if kind == "industry" and level is not None:
         # polars: 按 "-" 拆分取第 level 段; 段数不足时取最后一段(兜底)
         parts = pl.col(kind).str.split("-")
@@ -279,7 +292,7 @@ def _matrix_from_joined(
 
 
 def _rotation_hk(repo, days: int, kind: str, level: int | None, market: Market) -> dict:
-    """港股轮动矩阵: 恒生行业 × 日均涨幅。
+    """港股轮动矩阵: 行业 (四级路径, 缺值回退扁平恒生行业) × 日均涨幅。
 
     签名与 :func:`_rotation_cn` 同构 (``_ROTATION_BUILDERS`` 要求可互换)。
 
@@ -287,9 +300,10 @@ def _rotation_hk(repo, days: int, kind: str, level: int | None, market: Market) 
     (前端 ``BOARD_DIMENSION_SOURCE.concept.HK = null`` 是同一事实的另一面)。拿 A 股
     概念成分去套港股代码是串市场拼接, 宁可返回空让前端落到「暂无数据」。
 
-    🔴 ``level`` 被忽略: 恒生行业是单层分类, ``industry`` 列没有 "一级-二级-三级"
-    路径可拆。传 1/2/3 得到同一份结果, 因此缓存键里把 level 固定写成 ``None``
-    (否则同一份矩阵会被存三遍)。
+    ``level`` 按 ``industry_path`` (东财 F10 INDUSTRY_TYPE 四级路径) 拆层聚合,
+    与 A 股共用 :func:`_matrix_from_joined` 的按 "-" 拆段逻辑。维表无路径列或
+    某行缺值时逐行回退扁平恒生行业 (见 :func:`_load_hk_industry_map_df`) ——
+    扁平名无 "-" 可拆, 各 level 结果相同, 与加列前行为一致。
     """
     if kind != "industry":
         logger.info("rps_rotation: %s 无 %s 数据源, 返回空矩阵 (fail-closed)", market.value, kind)
@@ -302,7 +316,7 @@ def _rotation_hk(repo, days: int, kind: str, level: int | None, market: Market) 
     if latest is None:
         return {"dates": [], "columns": {}, "concept_count": 0}
 
-    cache_key = f"{market.value}|industry|None|{latest.isoformat()}"
+    cache_key = f"{market.value}|industry|{level}|{latest.isoformat()}"
     now = time.time()
     cached = _cache.get(cache_key)
     if (
@@ -339,7 +353,7 @@ def _rotation_hk(repo, days: int, kind: str, level: int | None, market: Market) 
         return {"dates": [], "columns": {}, "concept_count": 0}
 
     return _matrix_from_joined(
-        joined, kind="industry", level=None, member_count=member_count,
+        joined, kind="industry", level=level, member_count=member_count,
         days=days, cache_key=cache_key, now=now,
     )
 
@@ -419,10 +433,11 @@ def build_rps_rotation(
         repo: KlineRepository(含 _enriched_history_cache 内存历史)。
         days: 取最近 N 个交易日, 范围 [7, 30], 默认 12。
         kind: "concept"(概念) 或 "industry"(行业), 决定维度映射来源。
-        level: 行业层级(仅 kind=industry 有效, 1/2/3 级)。None 表示用原始全路径名。
-            行业名形如 "银行-银行-股份制银行", level=2 取第二段"银行", 同级下多个
-            三级会合并聚合(与 _dimension_rank 的 level 口径一致)。
-            🔴 港股忽略此参数(恒生行业是单层分类, 见 _rotation_hk)。
+        level: 行业层级(仅 kind=industry 有效; A 股 1/2/3 级, 港股 1-4 级)。
+            None 表示用原始全路径名。行业名形如 "银行-银行-股份制银行", level=2
+            取第二段"银行", 同级下多个三级会合并聚合(与 _dimension_rank 的 level
+            口径一致)。港股按 industry_path 四级路径拆层, 缺路径逐行回退扁平
+            恒生行业(各 level 结果相同, 见 _rotation_hk)。
         market: 市场。keyword-only —— 既有调用方(:mod:`app.services.concept_rotation_analyzer`)
             按位置传前四个参数, 加默认值即可保持 A 股行为逐字节不变。
 

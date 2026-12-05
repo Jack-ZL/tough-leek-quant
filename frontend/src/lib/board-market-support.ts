@@ -105,15 +105,18 @@ export function boardDimensionSource(kind: BoardKind, market: Market): BoardDime
  *
  * | 字段 | 后端事实来源 |
  * |---|---|
- * | `industryLevels` | A 股行业名是 "一级-二级-三级" 路径 (`rps_rotation._matrix_from_joined` 按 `-` 拆层); 恒生行业是单层分类, 无 `-` 可拆 |
+ * | `industryLevels` | 行业名是否为可拆层路径 (`rps_rotation._matrix_from_joined` 按 `-` 拆层): A 股 "一级-二级-三级"; 港股 `instruments_hk.industry_path` (东财 F10 INDUSTRY_TYPE 四级路径, 缺值逐行回退扁平恒生行业) |
+ * | `industryLevelCount` | 路径段数: A 股 3 级, 港股 4 级 —— 决定层级选择器渲染几个按钮 |
  * | `aiAnalysis` | `MarketTradingRules.has_market_overview` —— AI 分析要装配大盘背景 (涨停统计 / 概念行业排行), 目前只有 A 股口径 |
  *
  * 用表而不是 `market === 'HK'`: 新增市场时 `Record<Market, …>` 会**编译报错**,
  * 逼作者显式回答, 而不是静默落进 else 把 A 股控件渲染给别的市场 (同文件头注)。
  */
 export interface RotationSupport {
-	/** 是否渲染 1/2/3 级行业层级选择器 */
+	/** 是否渲染行业层级选择器 (按钮个数由 industryLevelCount 决定) */
 	industryLevels: boolean
+	/** 行业路径层数: A 股 3 ("一级-二级-三级"), 港股 4 (INDUSTRY_TYPE 四级) */
+	industryLevelCount: number
 	/** 是否渲染 AI 轮动分析区块 */
 	aiAnalysis: boolean
 	/** `aiAnalysis=false` 时替代整个 AI 区块的说明; `aiAnalysis=true` 时为 null */
@@ -125,13 +128,17 @@ export interface RotationSupport {
 export const ROTATION_SUPPORT: Record<Market, RotationSupport> = {
 	CN: {
 		industryLevels: true,
+		industryLevelCount: 3,
 		aiAnalysis: true,
 		aiAnalysisHint: null,
 		emptyHint: dimLabel =>
 			`暂无${dimLabel}数据,请先在「${dimLabel}板块」页配置并获取${dimLabel}数据源`,
 	},
 	HK: {
-		industryLevels: false,
+		// industry_path 四级路径已落库 (东财 F10 INDUSTRY_TYPE); 旧维表未重同步时
+		// 后端逐行回退扁平恒生行业, 各层结果相同 —— 控件在, 数据同步后自动分层。
+		industryLevels: true,
+		industryLevelCount: 4,
 		aiAnalysis: false,
 		aiAnalysisHint:
 			'AI 轮动分析需要大盘背景（涨停统计 / 概念行业排行），目前只有 A 股口径，'

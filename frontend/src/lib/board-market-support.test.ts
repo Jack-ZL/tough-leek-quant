@@ -214,6 +214,8 @@ describe('🔴 ROTATION_SUPPORT: 每个市场都必须显式声明', () => {
     for (const m of MARKETS) {
       const s = ROTATION_SUPPORT[m]
       expect(typeof s.industryLevels, `${m}.industryLevels`).toBe('boolean')
+      expect(typeof s.industryLevelCount, `${m}.industryLevelCount`).toBe('number')
+      expect(s.industryLevelCount, `${m}.industryLevelCount`).toBeGreaterThanOrEqual(1)
       expect(typeof s.aiAnalysis, `${m}.aiAnalysis`).toBe('boolean')
       expect(typeof s.emptyHint, `${m}.emptyHint`).toBe('function')
     }
@@ -248,6 +250,7 @@ describe('A 股: 层级选择器 + AI 分析都在, 空态文案逐字不变', (
 
   it('行业名是 "一级-二级-三级" 路径 → 渲染 1/2/3 级选择器', () => {
     expect(cn.industryLevels).toBe(true)
+    expect(cn.industryLevelCount).toBe(3)
   })
 
   it('有大盘背景源 (CN_RULES.has_market_overview=true) → 渲染 AI 分析', () => {
@@ -262,13 +265,14 @@ describe('A 股: 层级选择器 + AI 分析都在, 空态文案逐字不变', (
   })
 })
 
-describe('港股: 无层级、无 AI 分析, 空态指向港股同步而不是扩展数据配置', () => {
+describe('港股: 四级层级、无 AI 分析, 空态指向港股同步而不是扩展数据配置', () => {
   const hk = ROTATION_SUPPORT.HK
 
-  it('恒生行业是单层分类 → 不渲染 1/2/3 级选择器', () => {
-    // 后端 _rotation_hk 忽略 level 并把它钉成 None; 前端若还摆着选择器,
-    // 用户点了三级却看不到任何变化, 会以为数据坏了。
-    expect(hk.industryLevels).toBe(false)
+  it('industry_path 是四级路径 → 渲染 1/2/3/4 级选择器', () => {
+    // 后端 _rotation_hk 按 instruments_hk.industry_path (东财 F10 INDUSTRY_TYPE)
+    // 拆层; 旧维表未重同步时逐行回退扁平恒生行业, 各层结果相同 (fail soft)。
+    expect(hk.industryLevels).toBe(true)
+    expect(hk.industryLevelCount).toBe(4)
   })
 
   it('无大盘背景源 (HK_RULES.has_market_overview=false) → 不渲染 AI 分析', () => {

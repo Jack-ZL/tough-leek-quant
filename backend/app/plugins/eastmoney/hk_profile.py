@@ -16,7 +16,7 @@
                         原先只能靠财务宽表 ``PER_SHARES`` 回填
 **行业四级层级**         ``INDUSTRY_TYPE`` ⭐ 形如
                         ``通讯服务-媒体与娱乐-互动媒体与服务-互动媒体与服务``,
-                        比 clist 的扁平行业更细 (本模块暂不落库, 见下)
+                        比 clist 的扁平行业更细 (落库为 ``industry_path``, 见下)
 上市日期                ``LISTING_DATE`` (格式与 clist 的 ``f26`` **不同**)
 股本                    ``HK_SHARES``
 ======================  ==========================================================
@@ -41,11 +41,13 @@
 ``HK_SHARES`` 空 **7** / ``BELONG_INDUSTRY`` 空 **7** (``04286 政府基债二七一二``
 与 6 只 ``-T`` 后缀债券, 占 0.24%) / 不同行业 **31** 个 (= 恒生行业类目数)。
 
-⚠️ ``INDUSTRY_TYPE`` 的四级层级**刻意不落库**: ``HK_INSTRUMENT_COLUMNS`` 是与
-A 股 ``instruments`` 前 12 列同名同义同序的固定契约 (方案 §4 闸3), 加列会牵动所有
-读维表的地方。层级留给 PR6 的「L2 下钻」单独评估 —— 它可能让
-``ROTATION_SUPPORT.HK.industryLevels`` 从 ``false`` 升为 ``true``, 但那是前端契约
-变更, 不该夹带在一次换源里。
+``INDUSTRY_TYPE`` 的四级层级落库为 ``industry_path`` (``HK_INSTRUMENT_COLUMNS``
+**末尾追加**的港股专有列): 契约只要求前 12 列与 A 股 ``instruments`` 同名同义同序
+(方案 §4 闸3), 尾部追加不动既有列序, 按列名读取的下游零改动。换源 PR 当时刻意
+不落 (不该夹带前端契约变更), 现由「行业轮动四级下钻」单独落地:
+``ROTATION_SUPPORT.HK.industryLevels`` 已升为 ``true``, 后端 ``_rotation_hk``
+按 ``-`` 拆层聚合; 旧维表无此列或上游缺值时**逐行回退扁平 ``industry``**,
+行为与落库前一致 (fail soft, 不丢行业)。
 """
 
 from __future__ import annotations
@@ -172,7 +174,7 @@ def hk_profile_instrument_rows(
 ) -> list[dict]:
     """F10 概况行 → ``instruments_hk`` 维表行 (契约同 ``hk.hk_instrument_rows``)。
 
-    输出键**逐键等于** :data:`app.plugins.eastmoney.hk.HK_INSTRUMENT_COLUMNS` 的 16 列,
+    输出键**逐键等于** :data:`app.plugins.eastmoney.hk.HK_INSTRUMENT_COLUMNS` 的 17 列,
     由测试钉住 —— 换源的前提是下游读维表的代码一行都不用改。
 
     ``live_prices``: 内部 symbol → 最新价, 来自腾讯批量快照
@@ -268,6 +270,8 @@ def hk_profile_instrument_rows(
             "limit_down": None,
             "lot_size": int(lot) if lot else None,
             "industry": industry,
+            # 四级行业路径 (供轮动矩阵按层聚合); '-' 占位清洗成 None, 读取端回退扁平 industry
+            "industry_path": _clean_text(row.get("INDUSTRY_TYPE")),
             "is_cny_counter": by_code,
             "hkd_counter": (hk_symbol(hkd) if by_code and hkd else None),
         })
