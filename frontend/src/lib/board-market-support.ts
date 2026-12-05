@@ -214,7 +214,7 @@ export function boardNoSourceCopy(kind: BoardKind, market: Market): BoardNoSourc
 //   3. 在「数据 → 扩展数据」配一张 symbol/concept 表。
 //   页面主体、查询链、渲染层都不用动 —— 这才是方案 §589「架构上无需改动」的准确含义。
 function HK_NO_SOURCE_HINT(kindLabel: string, extraNote = ''): string {
-	return `实测确认：东财板块中心的地域/行业/概念三类板块全部只覆盖 A 股，akshare 港股侧仅提供人气榜，`
+	return `实测确认：东财板块中心的地域/行业/概念三类板块全部只覆盖 A 股，akshare 港股侧仅提供人气榜（见 /hk-hot-rank），`
 		+ `因此本页不渲染港股${kindLabel}数据，也不会用 A 股${kindLabel}冒充（CONTRIBUTING §4 fail closed）。`
 		+ extraNote
 		+ `将来可经扩展数据通道接入港股${kindLabel}源（改法见本文件注释）。`

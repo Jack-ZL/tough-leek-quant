@@ -133,6 +133,8 @@ describe('港股概念: 无源 → 明示 + 不用 A 股数据冒充 (方案 §3
     expect(hkConcept.hint).toContain('东财板块中心')
     expect(hkConcept.hint).toContain('akshare')
     expect(hkConcept.hint).toContain('人气榜')
+    // 指引到已落地的人气榜页, 而不是只说「有人气榜」却不告诉用户在哪。
+    expect(hkConcept.hint).toContain('/hk-hot-rank')
   })
 
   it('文案给出扩展数据通道这条后路, 且**不谎称零代码改动**', () => {

@@ -1253,8 +1253,10 @@ depth5 reason 去掉实测证据 —— **全部被杀**。
   **双份真相**。代码段非 5 位数字一律拒收，靠「代码格式 + `[63]` 类别」双重闸门挡污染，
   不需要新浪那种黑名单。
 - **不产出五档**。港股该端点五档恒 0，伪造盘口比没有盘口危险。
-- **`fetch_quotes()` 没有顺手改**。它零调用方（死代码），改它等于给不存在的消费方
-  写代码；接通自选时再一并处理（届时应先决定是删除还是改造）。
+- ✅ **`fetch_quotes()` 已删除（2026-12-05）**。它零调用方（死代码），自选实时行情
+  走 `quote_service`；按本条留的「删除还是改造」决定选了删除，仅被它使用的
+  5 个 import（`ThreadPoolExecutor`/`FuturesTimeout`/`Cap`/`CapabilitySet`/
+  `chunked`/`resolve_limit`/`get_client`）一并清理。
 - **没有把 `market` 参数加到 `watchlist.py` 的 23 个路由上**。见下节：真正的挡点是
   enriched 读取器，先加参数只会得到一批「接受 market 但返回 A 股数据」的端点 ——
   比不加更危险。
@@ -2463,11 +2465,9 @@ else:
 
 #### 刻意留到后续
 
-- `frontend/src/lib/board-market-support.ts:183` 的空态文案里有一句
-  「akshare 港股侧仅提供人气榜」，用来解释**概念板块**为何无源。本 PR 落地后这句话
-  依然**事实正确**（它讲的是板块覆盖，不是我们有没有人气榜），且既有测试断言该文案
-  含「人气榜」⇒ **本 PR 不改它**（§12 不夹带无关改动）。若要加一句「人气榜见 /hk-hot-rank」
-  的指引，应连同那条测试一起单独改。
+- ✅ 已补指引（2026-12-05）：空态文案（`board-market-support.ts` 的 `HK_NO_SOURCE_HINT`）
+  在「akshare 港股侧仅提供人气榜」后加「（见 /hk-hot-rank）」（受 230 字长度闸约束），
+  `board-market-support.test.ts` 同步断言含 `/hk-hot-rank`。
 - 是否把人气榜喂进 AI 复盘提示词链，同 PR9 的理由，单独评估。
 
 ### PR5 完成情况（财务概况）—— 主体早已落地，本次补 `stock_profile` 港股口径适配
