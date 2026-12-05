@@ -2663,10 +2663,11 @@ warning 横幅（`unavailable` / `stale` 均为假）与页脚（`fetched_at` �
 
 #### 刻意留到后续
 
-- **`custom/stock-analysis/Page.tsx` 仍不传 `market`**，所以个股分析页搜不到港股，
-  本节的闸门今天 UI 不可达。把那个搜索框接上 HK 是**独立一项**（要连带
-  `StockAnalysisHost` / `stockAnalysisLevels` / 关键价位端点整条链一起看，
-  PR4 收尾那条「关键价位端点按 market 分派日K读取」是它的前置），不夹带进本 PR（§12）。
+- ✅ **已在后续接上**（原记「仍不传 `market`、搜不到港股」，2026-12-05 按现行代码订正）：
+  `custom/stock-analysis/Page.tsx` 现以 `useMarket()` 取市场并把 `market` 传给
+  `StockFinancialSearch`；`stock-analysis-market-support.ts` 的 `STOCK_SEARCH_CONFIG.HK`
+  与 `PRICE_ALERT_SUPPORT.HK.supported=true` 均已就位 —— 个股分析页可搜港股，
+  本节闸门 UI 可达（关键价位 `keyLevels` 对 HK 仍为 `false`，属另一回事）。
 - 港股资料源本身（港交所披露易 / 东财 f10 港股股东结构）**未评估**。真接入时
   `_MARKET_SUPPORT[Market.HK]` 翻 `True` 即可，闸门与前端分支都不用动 —— 这正是
   用表而不是用字面量分支的回报。
