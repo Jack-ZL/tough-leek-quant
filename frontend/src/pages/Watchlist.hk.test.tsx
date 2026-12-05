@@ -32,7 +32,9 @@ vi.mock('@/components/stock-table/MiniCandlestick', () => ({
   MiniCandlestick: () => <output data-chart="daily" />,
 }))
 vi.mock('@/components/stock-table/MiniIntraday', () => ({
-  MiniIntraday: () => <output data-chart="minute" />,
+  MiniIntraday: (props: { limitRate?: number | null }) => (
+    <output data-chart="minute" data-limit-rate={props.limitRate == null ? 'null' : String(props.limitRate)} />
+  ),
 }))
 
 const HK = '00700.HK'
@@ -103,6 +105,24 @@ it('表格视图: 港股行标 15 分钟延时, A 股行不标', async () => {
 
   expect(delayBadgeOf(HK)).toBe('延时 15 分钟')
   expect(delayBadgeOf(CN)).toBeNull()
+})
+
+it('涨跌停带: 港股行 limitRate 必须为 null, A 股行按板块幅度', async () => {
+  // 🔴 港股无涨跌停: boardLimitRate 对 .HK 会兜底 0.10, 调用方必须传 null,
+  // 否则 limit 纵轴模式会画出编造的 ±10% 带 (marketContent: 港股链路不得调用)。
+  mockRows([
+    { symbol: HK, name: '腾讯控股', asset_type: 'stock', close: 500 },
+    { symbol: CN, name: '浦发银行', asset_type: 'stock', close: 10 },
+  ])
+  await render()
+
+  const limitRateOf = (symbol: string): string | null => {
+    const row = Array.from(host.querySelectorAll('tbody tr'))
+      .find(tr => tr.textContent?.includes(symbol))
+    return row?.querySelector('output[data-chart="minute"]')?.getAttribute('data-limit-rate') ?? null
+  }
+  expect(limitRateOf(HK)).toBe('null')
+  expect(limitRateOf(CN)).toBe('0.1')
 })
 
 it('卡片视图: 港股延时角标同样渲染', async () => {

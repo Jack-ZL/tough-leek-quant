@@ -3,8 +3,9 @@
  * 沪深主板 10%（2026-07-06 起 ST 亦为 10%，不再有 5% 档）、
  * 创业板/科创板 20%、北交所 30%。
  *
- * 仅覆盖股票。ETF/指数（跨境、债券 ETF 等）无统一涨跌停规则，
+ * 仅覆盖 A 股股票。ETF/指数（跨境、债券 ETF 等）与港股无涨跌停规则，
  * 由调用方传 null，分时图按实际数据区间显示。
+ * 🔴 本函数对 .HK 会落到兜底 0.10 —— 港股链路不得调用（见 marketContent）。
  */
 export function boardLimitRate(symbol: string): number {
 	if (symbol.endsWith('.BJ')) return 0.30

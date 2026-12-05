@@ -75,6 +75,7 @@ import { useTableSort } from '@/components/stock-table/useTableSort'
 import { MiniCandlestick } from '@/components/stock-table/MiniCandlestick'
 import { MiniIntraday, type MiniIntradayYMode } from '@/components/stock-table/MiniIntraday'
 import { boardLimitRate } from '@/lib/price-limit'
+import { symbolMarket } from '@/lib/marketContent'
 import { boardTag, renderBuiltinDataCell, renderComputedCell } from '@/components/stock-table/primitives'
 import { getSignals, signalCls, getSortValue, getIntradaySortValue, UNSORTABLE_KEYS } from '@/lib/stock-table'
 import { resolveCandleConfig, resolveIntradayConfig, resolveChartLink } from '@/lib/list-columns'
@@ -2112,7 +2113,7 @@ export function Watchlist() {
 														width={iw - 4}
 														height={ih}
 														yMode={intradayYMode}
-														limitRate={r.asset_type === 'etf' || r.asset_type === 'index' ? null : boardLimitRate(r.symbol)}
+														limitRate={r.asset_type === 'etf' || r.asset_type === 'index' || symbolMarket(r.symbol) === 'HK' ? null : boardLimitRate(r.symbol)}
 														auction={auctionData[r.symbol] ?? null}
 														volume={intradayResolved.volume}
 														auctionWidth={intradayResolved.auctionWidth}
