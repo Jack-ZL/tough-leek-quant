@@ -134,14 +134,31 @@ it('维表同步返回 empty 不当成功 (抓取失败与上游真空同报此�
   expect(toast).not.toHaveBeenCalledWith(expect.stringContaining('已同步'), 'success')
 })
 
-it('维表同步成功报条数并失效画像', async () => {
+it('维表同步成功报条数, 并失效所有读维表的消费方 (人气榜/分红/AH 溢价/行业估值)', async () => {
   vi.mocked(api.hkSyncInstruments).mockResolvedValue({ status: 'ok', count: 2687 })
-  const spy = vi.spyOn(client, 'invalidateQueries')
+  // 名称/行业/上市日被这些读侧端点从 instruments_hk left join ⇒ 同步后必须全部失效,
+  // 否则它们在分钟级 staleTime 内继续读旧名称
+  const consumers = [
+    QK.hkStatus,
+    QK.hkInstruments('', false, 50, 0),
+    QK.hkDividends('2026-01-01', '2026-12-31'),
+    QK.hkSectorValuation(365, '2026-12-06'),
+    QK.hkAhPremium,
+    QK.hkHotRank,
+  ]
+  // 个股日K/指数日K不读维表 ⇒ 不得白刷
+  const untouched = [QK.hkDaily('00700.HK', '2026-01-01', '2026-12-31', 250), QK.hkVolatility(250)]
+  for (const k of [...consumers, ...untouched]) client.setQueryData(k, {})
   await render(emptyStatus())
   await click('同步维表')
   expect(toast).toHaveBeenCalledWith('港股维表已同步: 2687 条', 'success')
   // 🔴 后端港股画像没有服务端缓存, 这条失效是唯一的一致性保证
-  expect(spy).toHaveBeenCalledWith({ queryKey: QK.hkStatus })
+  for (const k of consumers) {
+    expect(client.getQueryState(k)?.isInvalidated, `未失效: ${JSON.stringify(k)}`).toBe(true)
+  }
+  for (const k of untouched) {
+    expect(client.getQueryState(k)?.isInvalidated, `不应失效: ${JSON.stringify(k)}`).toBe(false)
+  }
 })
 
 it('复权凭据损坏与「没跑过」分开报, 且不给绕过闸门的按钮', async () => {

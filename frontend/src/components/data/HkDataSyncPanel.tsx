@@ -17,7 +17,7 @@ import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Loader2, CheckCircle2, AlertTriangle, CircleDashed, RefreshCw, Table2, CalendarClock } from 'lucide-react'
 import { api, type HkDataStatus } from '@/lib/api'
-import { QK } from '@/lib/queryKeys'
+import { HK_INSTRUMENTS_QUERY_PREFIXES, QK } from '@/lib/queryKeys'
 import { toast } from '@/components/Toast'
 
 type Props = {
@@ -90,8 +90,11 @@ export function HkDataSyncPanel({ status, isLoading, isRunning, onStart }: Props
 			} else {
 				toast(`港股维表已同步: ${r.count} 条`, 'success')
 			}
-			qc.invalidateQueries({ queryKey: QK.hkStatus })
-			qc.invalidateQueries({ queryKey: ['hk-instruments'] })
+			// 🔴 维表是人气榜/分红/AH 溢价/行业估值 left join 名称/行业/上市日的来源,
+			// 只失效画像+列表会让那些页在分钟级 staleTime 内继续读旧名称。
+			qc.invalidateQueries({
+				predicate: q => HK_INSTRUMENTS_QUERY_PREFIXES.has(String(q.queryKey[0])),
+			})
 		},
 	})
 

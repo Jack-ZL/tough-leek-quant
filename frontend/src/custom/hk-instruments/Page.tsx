@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { keepPreviousData, useQuery } from '@tanstack/react-query'
 import { Library, RefreshCw, Search } from 'lucide-react'
 import { api } from '@/lib/api'
@@ -60,6 +60,14 @@ export function HkInstruments() {
 	const items = data?.items ?? []
 	const pageCount = Math.ceil(total / PAGE_SIZE)
 	const page = Math.floor(offset / PAGE_SIZE)
+
+	// 🔴 页脚必须跟随「正在展示的那份数据」: keepPreviousData 期间 data 还是上一页,
+	// 拿新 offset 配旧 total 会让页码与内容脱节。记录最近一次数据已落定的 offset,
+	// placeholder 期间继续显示旧页码。
+	const settledOffsetRef = useRef(offset)
+	if (!query.isPlaceholderData) settledOffsetRef.current = offset
+	const shownOffset = query.isPlaceholderData ? settledOffsetRef.current : offset
+	const shownPage = Math.floor(shownOffset / PAGE_SIZE)
 
 	return (
 		<div className="flex h-full flex-col">
@@ -176,25 +184,25 @@ export function HkInstruments() {
 								</table>
 							</section>
 
-							{/* 分页条: 服务端分页, 边界按钮 disabled */}
+							{/* 分页条: 服务端分页, 边界按钮 disabled; 取数中禁用翻页, 防连点使页码与内容脱节 */}
 							{data && total > 0 && (
 								<div className="flex flex-wrap items-center justify-between gap-3 text-[11px] text-muted">
-									<span>第 {offset + 1}–{Math.min(offset + PAGE_SIZE, total)} 条，共 {total} 条</span>
+									<span>第 {shownOffset + 1}–{Math.min(shownOffset + PAGE_SIZE, total)} 条，共 {total} 条</span>
 									{pageCount > 1 && (
 										<div className="flex items-center gap-2">
 											<button
 												type="button"
 												onClick={() => setOffset(Math.max(0, offset - PAGE_SIZE))}
-												disabled={offset === 0}
+												disabled={offset === 0 || query.isFetching}
 												className="rounded-btn border border-border px-2 py-1 disabled:opacity-40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/60"
 											>
 												上一页
 											</button>
-											<span>{page + 1} / {pageCount}</span>
+											<span>{shownPage + 1} / {pageCount}</span>
 											<button
 												type="button"
 												onClick={() => setOffset(Math.min((pageCount - 1) * PAGE_SIZE, offset + PAGE_SIZE))}
-												disabled={page >= pageCount - 1}
+												disabled={page >= pageCount - 1 || query.isFetching}
 												className="rounded-btn border border-border px-2 py-1 disabled:opacity-40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/60"
 											>
 												下一页

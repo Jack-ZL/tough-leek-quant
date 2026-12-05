@@ -227,3 +227,32 @@ it('lot_size 为 null 渲染「—」, 不得显示成 0', async () => {
 	// name 为 null 同样渲染「—」
 	expect(nullRow.querySelectorAll('td')[1].textContent).toBe('—')
 })
+
+it('翻页取数中页脚仍跟随旧数据, 且翻页按钮禁用防连点', async () => {
+	let releaseSecond!: (v: HkInstrumentsResponse) => void
+	h.impl = async opts => {
+		calls.push(opts ?? {})
+		if ((opts?.offset ?? 0) === 0) return pagedPayload(120)(opts)
+		return new Promise<HkInstrumentsResponse>(resolve => { releaseSecond = resolve })
+	}
+	await mount()
+	await settled('00001.HK')
+	await act(async () => { button('下一页').click() })
+	await vi.waitFor(() => {
+		expect(calls.some(c => c.offset === 50)).toBe(true)
+	}, { timeout: 3000 })
+	await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)) })
+	// keepPreviousData: 表格仍是第一页, 页脚不得拿新 offset 配旧数据
+	expect(text()).toContain('00001.HK')
+	expect(text()).toContain('第 1–50 条，共 120 条')
+	expect(text()).not.toContain('第 51–100 条')
+	expect(text()).toContain('1 / 3')
+	// 🔴 取数中两个翻页按钮都禁用, 连点不会让 offset 连续跳页、页码与内容脱节
+	expect(button('上一页').disabled).toBe(true)
+	expect(button('下一页').disabled).toBe(true)
+	await act(async () => { releaseSecond(pagedPayload(120)({ offset: 50, limit: 50 })) })
+	await settled('00051.HK')
+	expect(text()).toContain('第 51–100 条，共 120 条')
+	expect(text()).toContain('2 / 3')
+	expect(button('下一页').disabled).toBe(false)
+})

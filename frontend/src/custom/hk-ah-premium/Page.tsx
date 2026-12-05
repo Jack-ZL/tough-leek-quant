@@ -218,12 +218,12 @@ export function HkAhPremium() {
 									<QualityFlag
 										count={d?.stale_price_count ?? 0}
 										label="价格过期"
-										hint="取到的收盘价距今超过 5 个自然日, 已判定为不可比, 溢价率置「—」而不是拿旧价硬算。"
+										hint="A 侧与 H 侧收盘价的日期差超过 5 个自然日, 已判定为不可比, 溢价率置「—」而不是拿错位旧价硬算。"
 									/>
 									<QualityFlag
 										count={d?.price_lag_count ?? 0}
 										label="日期错位"
-										hint="A 侧与 H 侧的收盘价不是同一天(两地假期不同)。跨日比价没有意义, 溢价率置「—」。"
+										hint="A 侧与 H 侧的收盘价不是同一天(两地假期不同)。日期差 ≤5 天仍照常计算(近似可比), 两个价格日已在表中如实标注; 超过 5 天才置「—」并计入「价格过期」。"
 									/>
 									<QualityFlag
 										count={d?.ambiguous_a_symbols?.length ?? 0}
@@ -354,7 +354,7 @@ export function HkAhPremium() {
 								<strong className="font-medium text-secondary">不复权原始价</strong> —— 前复权价会把有分红史的标的溢价系统性算歪。
 								一个 A 股代码对应多个 H 股柜台时, 取<strong className="font-medium text-secondary">上市更早</strong>的那个;
 								上市日缺失或并列则整组丢弃(不猜), 计入上方「歧义丢弃」。ST 与已退市标的刻意保留(实测溢价榜首常是 ST 股)。
-								「—」表示算不出来(缺价 / 过期 / 日期错位), 与 0.00%(A/H 恰好同价)是两种不同状态。
+								「—」表示算不出来(缺价 / 日期错位超过 5 天), 与 0.00%(A/H 恰好同价)是两种不同状态; 错位 5 天内的行仍参与计算。
 							</p>
 						</>
 					)}
@@ -398,7 +398,7 @@ function Row({it, fxRate}: {it: HkAhPremiumRow; fxRate: number | null}) {
 						? it.a_close == null || it.h_close == null
 							? '缺收盘价, 无法计算'
 							: lagged
-								? `A/H 价格日期不一致 (${it.a_price_date} vs ${it.h_price_date}), 跨日比价无意义`
+								? `A/H 价格日期差超过 5 天 (${it.a_price_date} vs ${it.h_price_date}), 不可比已置空`
 								: '价格过期, 无法计算'
 						: `A ${it.a_close?.toFixed(2)} ÷ (H ${it.h_close?.toFixed(3)} × ${fxRate?.toFixed(6)}) − 1`
 				}

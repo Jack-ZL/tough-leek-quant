@@ -49,6 +49,25 @@ export const HK_DATA_QUERY_PREFIXES = new Set([
 	'hk-dividends', 'hk-sector-valuation', 'hk-ah-premium', 'hk-volatility', 'hk-hot-rank',
 ])
 
+/**
+ * **维表同步**成功后需要失效的查询前缀。判据: 有没有读 `instruments_hk`。
+ *
+ * 维表同步只写 `instruments_hk`, 但名称 / 行业 / 上市日期被多个读侧端点从它 left join:
+ * 人气榜(列表+详情)、分红日历、AH 溢价、行业估值(行业归属与「全部成分」全集)。
+ * 这些页的 staleTime 以分钟计, 不失效则同步后最长 10 分钟仍在读旧名称。
+ *
+ * 🔴 刻意**不含** `hk-daily` / `hk-volatility` / `hk-connect-flow`: 它们分别读
+ * 个股日K / 指数日K / 南向持股, 都不读维表, 失效是白刷。
+ */
+export const HK_INSTRUMENTS_QUERY_PREFIXES = new Set([
+	'hk-data-status',
+	'hk-instruments',
+	'hk-dividends',
+	'hk-sector-valuation',
+	'hk-ah-premium',
+	'hk-hot-rank',
+])
+
 /** 扩展数据写入后的结构、序列和列表消费方。日K仅刷新携带扩展列的查询。 */
 export const EXT_DATA_QUERY_PREFIXES = new Set([
 	'ext-data', 'ext-data-rows', 'ext-data-schema-all', 'ext-schema-all', 'ext-series',

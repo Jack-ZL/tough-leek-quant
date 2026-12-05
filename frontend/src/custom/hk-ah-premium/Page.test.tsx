@@ -322,6 +322,32 @@ it('A/H 价格日期不是同一天时, 行内把 H 侧日期标成警告色', a
 	expect(td.textContent).not.toBe('—'), '日期是事实, 照实显示; 不可比的是溢价率'
 })
 
+it('日期错位文案与后端分档契约一致: ≤5 天仍计算, >5 天才置空', async () => {
+	h.impl = async () =>
+		payload([row({})], {price_lag_count: 1, stale_price_count: 1})
+	await mount()
+	await settled('日期错位')
+	const flags = [...host!.querySelectorAll('span.cursor-help')]
+	const lag = flags.find(el => el.textContent?.includes('日期错位'))!
+	const stale = flags.find(el => el.textContent?.includes('价格过期'))!
+	// 🔴 后端 ah_premium._MAX_LAG_DAYS=5: 阈值内照常计算并如实标注两个价格日,
+	// 文案说「置—」会让用户误剔可用样本
+	expect(lag.getAttribute('title')).toContain('仍照常计算')
+	expect(lag.getAttribute('title')).not.toContain('跨日比价没有意义')
+	// 「价格过期」是两侧日期差超阈值, 不是收盘价「距今」太久
+	expect(stale.getAttribute('title')).toContain('日期差超过 5')
+	expect(stale.getAttribute('title')).not.toContain('距今')
+})
+
+it('日期错位但阈值内的行溢价率照常显示, 前端不得置「—」', async () => {
+	const p = premiumOf(7.28, 6.79)
+	h.impl = async () =>
+		payload([row({h_price_date: '2026-11-19', premium_pct: p})], {price_lag_count: 1})
+	await mount()
+	await settled('601398.SH')
+	expect(cells(bodyRows()[0])[8]).toBe(`+${p.toFixed(2)}%`)
+})
+
 // ── 币种不得混排 ──
 
 it('H 收盘标注 HKD, A 收盘不标 —— 两种币种不得看起来可直接相除', async () => {
