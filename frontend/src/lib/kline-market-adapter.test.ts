@@ -71,11 +71,14 @@ describe('query key: 两个市场前缀互斥, 跨市场不得沿用缓存', () 
     expect(placeholderData!(prev, undefined)).toBeUndefined()
   })
 
-  it('A 股 placeholderData 保持原语义: 同 symbol 跨日期范围可暂显', () => {
+  it('A 股 placeholderData: 同 symbol 且同结束日期才暂显(换区间右端不沿用旧数据)', () => {
     const { placeholderData } = cn.dailyQueryOptions('600519.SH', RANGE)
     const prev = { rows: [] }
-    expect(placeholderData!(prev, { queryKey: QK.kline('600519.SH', '2024-01-01', '2024-06-30') })).toBe(prev)
-    expect(placeholderData!(prev, { queryKey: QK.kline('000001.SZ', '2024-01-01', '2024-06-30') })).toBeUndefined()
+    // 同 symbol + 同 end → 沿用
+    expect(placeholderData!(prev, { queryKey: QK.kline('600519.SH', '2024-01-01', RANGE.end) })).toBe(prev)
+    // 同 symbol 但 end 不同 → 丢弃(避免显示另一区间的陈旧数据)
+    expect(placeholderData!(prev, { queryKey: QK.kline('600519.SH', '2024-01-01', '2024-06-30') })).toBeUndefined()
+    expect(placeholderData!(prev, { queryKey: QK.kline('000001.SZ', '2024-01-01', RANGE.end) })).toBeUndefined()
   })
 })
 

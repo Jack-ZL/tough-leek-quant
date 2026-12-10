@@ -15,6 +15,7 @@ import { StockPreviewSettingsDialog } from '@/components/StockPreviewSettingsDia
 import { NavPager, NavWrapToast } from '@/components/NavPager'
 import { WatchlistAddMenu } from '@/components/WatchlistAddMenu'
 import { StockMultiDayIntradayChart } from '@/components/StockMultiDayIntradayChart'
+import { StockIntradayChart } from '@/components/StockIntradayChart'
 import { DatePicker } from '@/components/DatePicker'
 import { RuleEditor } from '@/components/monitor/RuleEditor'
 import { PriceAlertDialog } from '@/components/stock-analysis/PriceAlertDialog'
@@ -35,6 +36,8 @@ import { getFrontendSlotRegistrations } from '@/extensions/registry'
 export interface Props {
 	symbol: string | null
 	name?: string
+	/** 从策略结果进入时，日 K 标记该交易日，分时默认打开该交易日。 */
+	strategyDate?: string
 	onClose: () => void
 	/** 触发信息 (来自监控触发记录, 有值时在顶栏下方显示) */
 	triggerInfo?: {
@@ -71,11 +74,13 @@ const CHART_TABS = [
 	{ key: 'intraday', label: '分时', icon: Clock, capability: 'minute' },
 ] as const
 type PreviewView = typeof CHART_TABS[number]['key'] | `extension:${string}`
+
 interface PriceAlertDraft {
 	id: number
 	targetPrice: number
 	currentPrice: number
 }
+
 const INTRADAY_DAY_OPTIONS = [1, 5, 10, 20] as const
 
 function loadIntradayDays(): number {
@@ -92,9 +97,24 @@ function loadIntradayDays(): number {
 // ===== 异动边缘 (与异动页同口径) =====
 
 const AB_STATUS_META: Record<string, { label: string; cls: string; bar: string; icon: string }> = {
-	triggered: { label: '已触发', cls: 'bg-danger/20 text-danger font-semibold', bar: 'border-b border-danger/30 bg-danger/[0.08]', icon: 'text-danger' },
-	edge: { label: '异动边缘', cls: 'bg-warning/20 text-warning font-semibold', bar: 'border-b border-warning/30 bg-warning/[0.07]', icon: 'text-warning' },
-	watch: { label: '观察', cls: 'bg-elevated text-secondary font-semibold', bar: 'border-b border-border bg-surface', icon: 'text-secondary' },
+	triggered: {
+		label: '已触发',
+		cls: 'bg-danger/20 text-danger font-semibold',
+		bar: 'border-b border-danger/30 bg-danger/[0.08]',
+		icon: 'text-danger'
+	},
+	edge: {
+		label: '异动边缘',
+		cls: 'bg-warning/20 text-warning font-semibold',
+		bar: 'border-b border-warning/30 bg-warning/[0.07]',
+		icon: 'text-warning'
+	},
+	watch: {
+		label: '观察',
+		cls: 'bg-elevated text-secondary font-semibold',
+		bar: 'border-b border-border bg-surface',
+		icon: 'text-secondary'
+	},
 }
 
 /** 异动引擎计算时间 (服务端 asof 秒级时间戳 → 月-日 时:分:秒) */
@@ -105,7 +125,15 @@ function fmtAbnormalCalcTime(asofSec: number): string {
 }
 
 
-export function StockPreviewDialogContent({ symbol, name, onClose, triggerInfo, navList: navListSource, onNavigate }: Props) {
+export function StockPreviewDialogContent({
+	symbol,
+	name,
+	strategyDate,
+	onClose,
+	triggerInfo,
+	navList: navListSource,
+	onNavigate
+}: Props) {
 	const [view, setView] = useState<PreviewView>('daily')
 	const panelId = useId()
 	// ===== 市场适配(方案 §8 规则 2: 差异只住在适配器, 本组件不认市场) =====
@@ -124,15 +152,25 @@ export function StockPreviewDialogContent({ symbol, name, onClose, triggerInfo, 
 	const selectedTab = isChartView ? undefined : extensionTabs.find(tab => view === `extension:${tab.id}`)
 	const TabContent = selectedTab?.component
 	const [intradayDays, setIntradayDays] = useState<number | null>(loadIntradayDays)
-	const [dateSelection, setDateSelection] = useState<number | { start: string; end: string }>(PRESETS[0].months)
+	const [dateSelection, setDateSelection] = useState<number | { start: string; end: string } | null>(null)
 	const clock = useQuoteClock()
 	// 「今天」按**市场时区**取(见 `marketContent.marketToday`)。A 股与港股都是
 	// UTC+8 属巧合而非契约: 直接沿用 cnToday 会让下一个市场(美股 UTC-5)静默继承
 	// A 股时区, 表现为「傍晚打开详情, 日期范围右端是明天」。
 	const today = source ? source.today(new Date(clock)) : cnToday(new Date(clock))
-	const dateRange = useMemo(
-		() => typeof dateSelection === 'number' ? klineDateRange(dateSelection, today) : dateSelection,
-		[dateSelection, today],
+	const historical = !!strategyDate && strategyDate < today
+	const dateRange = useMemo(() => {
+		if (dateSelection !== null && typeof dateSelection !== 'number') return dateSelection
+		const range = klineDateRange(dateSelection ?? PRESETS[0].months, today)
+		if (dateSelection === null && strategyDate && strategyDate <= range.start) {
+			// 较早的策略日也要落在首屏范围内，并留出此前的行情作对照。
+			return { start: klineDateRange(1, strategyDate).start, end: range.end }
+		}
+		return range
+	}, [dateSelection, strategyDate, today])
+	const intradayQuoteRange = useMemo(
+		() => strategyDate ? klineDateRange(PRESETS[0].months, strategyDate) : dateRange,
+		[strategyDate, dateRange],
 	)
 	const [showMonitorEditor, setShowMonitorEditor] = useState(false)
 	const [settingsDialog, setSettingsDialog] = useState<'defaults' | 'info-bar' | null>(null)
@@ -166,17 +204,17 @@ export function StockPreviewDialogContent({ symbol, name, onClose, triggerInfo, 
 	const abnormal = useQuery({
 		queryKey: QK.abnormalOverview(0.5, 300),
 		queryFn: () => api.abnormalOverview(0.5, 300),
-		enabled: !!symbol && capabilities?.abnormal === true && storage.abnormalEnabled.get(false),
+		enabled: !!symbol && capabilities?.abnormal === true && !historical && storage.abnormalEnabled.get(false),
 	})
-	const abRow = symbol
+	const abRow = symbol && !historical
 		? abnormal.data?.rows.find(r => r.symbol === symbol)
 		: undefined
 	// 接近度最高的窗口 (信息条中高亮)
 	const abDominantWindow = abRow
 		? Object.entries(abRow.windows).reduce(
-				(best, [k, w]) => (!best || w.closeness > best[1].closeness ? [k, w] as const : best),
-				undefined as undefined | readonly [string, { value: number; threshold: number; closeness: number }],
-			)
+			(best, [k, w]) => (!best || w.closeness > best[1].closeness ? [k, w] as const : best),
+			undefined as undefined | readonly [string, { value: number; threshold: number; closeness: number }],
+		)
 		: undefined
 	const monitorPriceLines = useMemo(
 		() => symbol ? buildMonitorPriceLines(monitorRules.data?.rules ?? [], symbol) : [],
@@ -188,10 +226,10 @@ export function StockPreviewDialogContent({ symbol, name, onClose, triggerInfo, 
 	)
 	const inWatchlist = !!watchlistEntry
 	// 加入自选日 (北京时间)。该日不在当前K线区间内或恰是非交易日时竖线不画, 由工具栏文字兜底。
-	const addedDate = useMemo(
-		() => cnDateFromUtc(watchlistEntry?.added_at) || null,
-		[watchlistEntry],
-	)
+	const addedDate = useMemo(() => {
+		const added = cnDateFromUtc(watchlistEntry?.added_at)
+		return added && (!strategyDate || added <= strategyDate) ? added : null
+	}, [strategyDate, watchlistEntry])
 
 	const toggleWatchlist = useMutation({
 		mutationFn: ({
@@ -201,8 +239,8 @@ export function StockPreviewDialogContent({ symbol, name, onClose, triggerInfo, 
 			action: 'add' | 'remove'
 			groupId?: string | null
 		}) => action === 'remove'
-			? api.watchlistRemove(symbol!)
-			: api.watchlistAdd(symbol!, '', groupId),
+				? api.watchlistRemove(symbol!)
+				: api.watchlistAdd(symbol!, '', groupId),
 		onSuccess: () => {
 			qc.invalidateQueries({ queryKey: QK.watchlist })
 			qc.invalidateQueries({ queryKey: ['watchlist-enriched'] })
@@ -242,7 +280,7 @@ export function StockPreviewDialogContent({ symbol, name, onClose, triggerInfo, 
 	const prevSymbolRef = useRef<string | null>(null)
 	useEffect(() => {
 		if (!symbol) {
-			setDateSelection(PRESETS[0].months)
+			setDateSelection(null)
 			setSettingsDialog(null)
 		} else if (prevSymbolRef.current == null) setView('daily')
 		prevSymbolRef.current = symbol
@@ -282,6 +320,14 @@ export function StockPreviewDialogContent({ symbol, name, onClose, triggerInfo, 
 
 	const handleRefresh = () => {
 		if (!symbol || !source) return
+		if (strategyDate) {
+			// 策略复盘: 日K按市场适配器失效(港股前缀 hk-daily), 再失效该策略日的分时。
+			for (const key of source.refreshKeys(symbol, 'daily')) {
+				qc.invalidateQueries({ queryKey: key })
+			}
+			qc.invalidateQueries({ queryKey: QK.klineMinute(symbol, strategyDate) })
+			return
+		}
 		// 🔴 失效哪些 key 由适配器给: 港股日K的 key 前缀是 `hk-daily` 而不是 `kline`,
 		// 写死在这里会让港股的刷新按钮点了没反应(缓存原样命中, 界面纹丝不动)。
 		const viewKey: 'daily' | 'intraday' = view === 'intraday' ? 'intraday' : 'daily'
@@ -332,179 +378,180 @@ export function StockPreviewDialogContent({ symbol, name, onClose, triggerInfo, 
 						{/* 宽屏将视图、区间和窗口操作排在顶栏右侧，窄屏为图表控件保留换行空间。 */}
 						<div className="shrink-0 border-b border-border/60 bg-elevated/30">
 							<div className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-2 px-4 py-2.5 sm:px-5 min-[1152px]:grid-cols-[minmax(12rem,1fr)_minmax(0,auto)_auto]">
-							<div className="flex min-w-0 flex-wrap items-center gap-2">
-								{(() => {
-									const board = symbol ? (source?.boardTag(symbol) ?? null) : null
-									return board ? (
-										<span className={`inline-flex items-center justify-center w-[18px] h-[18px] rounded text-[9px] font-bold leading-none border ${board.color}`}>
-											{board.label}
-										</span>
-									) : null
-								})()}
-								<span className="shrink-0 font-mono text-[15px] font-semibold tracking-tight text-foreground">{symbol}</span>
-								{name && <span className="max-w-48 truncate text-xs text-secondary" title={name}>{name}</span>}
+								<div className="flex min-w-0 flex-wrap items-center gap-2">
+									{(() => {
+										const board = symbol ? (source?.boardTag(symbol) ?? null) : null
+										return board ? (
+											<span className={`inline-flex items-center justify-center w-[18px] h-[18px] rounded text-[9px] font-bold leading-none border ${board.color}`}>
+												{board.label}
+											</span>
+										) : null
+									})()}
+									<span className="shrink-0 font-mono text-[15px] font-semibold tracking-tight text-foreground">{symbol}</span>
+									{name &&
+										<span className="max-w-48 truncate text-xs text-secondary" title={name}>{name}</span>}
+									{strategyDate &&
+										<span className="whitespace-nowrap text-xs text-secondary">策略日 <time dateTime={strategyDate}>{strategyDate}</time></span>}
 
-								{/* 切股导航: 上一只 / n·N / 下一只 */}
-								<NavPager nav={nav} prevLabel="上一只" nextLabel="下一只" />
-							</div>
+									{/* 切股导航: 上一只 / n·N / 下一只 */}
+									<NavPager nav={nav} prevLabel="上一只" nextLabel="下一只" />
+								</div>
 
-							<div className="col-start-2 row-start-1 flex shrink-0 items-center gap-1 min-[1152px]:col-start-3">
-								{/* 自选 — 能力关闭时整个入口隐藏(方案 §8 规则 4): 后端 watchlist
-								    零市场感知, 港股代码加进去会被当 A 股存, 列表页永远拉不到行情 */}
-								{capabilities?.watchlist === true && (inWatchlist ? (
+								<div className="col-start-2 row-start-1 flex shrink-0 items-center gap-1 min-[1152px]:col-start-3">
+									{/* 自选 — 能力关闭时整个入口隐藏(方案 §8 规则 4): 后端 watchlist
+								 零市场感知, 港股代码加进去会被当 A 股存, 列表页永远拉不到行情 */}
+									{capabilities?.watchlist === true && (inWatchlist ? (
+										<button
+											type="button"
+											onClick={() => toggleWatchlist.mutate({ action: 'remove' })}
+											disabled={toggleWatchlist.isPending}
+											className="rounded-btn p-1.5 text-[#FACC15] transition-colors cursor-pointer hover:bg-elevated disabled:opacity-50"
+											title="移出自选"
+											aria-label={`将 ${symbol} 移出自选`}
+										>
+											<Star className="h-4 w-4" />
+										</button>
+									) : (
+										<WatchlistAddMenu
+											onSelect={groupId => toggleWatchlist.mutate({ action: 'add', groupId })}
+											disabled={toggleWatchlist.isPending}
+											triggerClassName="rounded-btn p-1.5 text-muted transition-colors cursor-pointer hover:bg-elevated hover:text-foreground disabled:opacity-50"
+											ariaLabel={`将 ${symbol} 加入自选`}
+										>
+											<Star className="h-4 w-4" />
+										</WatchlistAddMenu>
+									))}
+									{/* 加监控 — 监控引擎只跑 A 股信号, 港股建规则必然不触发 */}
+									{capabilities?.monitor === true && (
+										<button
+											onClick={() => setShowMonitorEditor(true)}
+											className="p-1.5 rounded-btn text-amber-400 hover:bg-amber-400/10 transition-colors cursor-pointer"
+											title="加监控"
+										>
+											<RadioTower className="h-4 w-4" />
+										</button>
+									)}
+
+									{/* 刷新 */}
+									{isChartView && (
+										<button
+											onClick={handleRefresh}
+											className="p-1.5 rounded-btn text-secondary hover:text-foreground hover:bg-elevated transition-colors"
+											title="刷新"
+										>
+											<RefreshCw className="h-4 w-4" />
+										</button>
+									)}
+
+									{/* 放大 / 缩小 */}
+									<button
+										onClick={() => setMaximized(v => !v)}
+										className="p-1.5 rounded-btn text-secondary hover:text-foreground hover:bg-elevated transition-colors"
+										title={maximized ? '缩小' : '放大'}
+									>
+										{maximized ? <Minimize2 className="h-4 w-4" /> : <Maximize2 className="h-4 w-4" />}
+									</button>
+
 									<button
 										type="button"
-										onClick={() => toggleWatchlist.mutate({ action: 'remove' })}
-										disabled={toggleWatchlist.isPending}
-										className="rounded-btn p-1.5 text-[#FACC15] transition-colors cursor-pointer hover:bg-elevated disabled:opacity-50"
-										title="移出自选"
-										aria-label={`将 ${symbol} 移出自选`}
+										onClick={() => setSettingsDialog('defaults')}
+										disabled={preferencesLoading}
+										className="shrink-0 rounded-btn p-1.5 text-secondary transition-colors hover:bg-elevated hover:text-foreground disabled:opacity-50"
+										title="默认配置"
+										aria-label="个股详情设置"
+										aria-haspopup="dialog"
 									>
-										<Star className="h-4 w-4" />
+										<Settings className="h-4 w-4" />
 									</button>
-								) : (
-									<WatchlistAddMenu
-										onSelect={groupId => toggleWatchlist.mutate({ action: 'add', groupId })}
-										disabled={toggleWatchlist.isPending}
-										triggerClassName="rounded-btn p-1.5 text-muted transition-colors cursor-pointer hover:bg-elevated hover:text-foreground disabled:opacity-50"
-										ariaLabel={`将 ${symbol} 加入自选`}
-									>
-										<Star className="h-4 w-4" />
-									</WatchlistAddMenu>
-								))}
-								{/* 加监控 — 监控引擎只跑 A 股信号, 港股建规则必然不触发 */}
-								{capabilities?.monitor === true && (
-								<button
-									onClick={() => setShowMonitorEditor(true)}
-									className="p-1.5 rounded-btn text-amber-400 hover:bg-amber-400/10 transition-colors cursor-pointer"
-									title="加监控"
-								>
-									<RadioTower className="h-4 w-4" />
-								</button>
-								)}
 
-								{/* 刷新 */}
-								{isChartView && (
 									<button
-										onClick={handleRefresh}
-										className="p-1.5 rounded-btn text-secondary hover:text-foreground hover:bg-elevated transition-colors"
-										title="刷新"
+										onClick={onClose}
+										className="shrink-0 rounded-btn p-1.5 text-secondary transition-colors hover:bg-danger/15 hover:text-danger"
+										aria-label="关闭个股详情"
+										title="关闭"
 									>
-										<RefreshCw className="h-4 w-4" />
+										<X className="h-4 w-4" />
 									</button>
-								)}
-
-								{/* 放大 / 缩小 */}
-								<button
-									onClick={() => setMaximized(v => !v)}
-									className="p-1.5 rounded-btn text-secondary hover:text-foreground hover:bg-elevated transition-colors"
-									title={maximized ? '缩小' : '放大'}
-								>
-									{maximized ? <Minimize2 className="h-4 w-4" /> : <Maximize2 className="h-4 w-4" />}
-								</button>
-
-								<button
-									type="button"
-									onClick={() => setSettingsDialog('defaults')}
-									disabled={preferencesLoading}
-									className="shrink-0 rounded-btn p-1.5 text-secondary transition-colors hover:bg-elevated hover:text-foreground disabled:opacity-50"
-									title="默认配置"
-									aria-label="个股详情设置"
-									aria-haspopup="dialog"
-								>
-									<Settings className="h-4 w-4" />
-								</button>
-
-								<button
-									onClick={onClose}
-									className="shrink-0 rounded-btn p-1.5 text-secondary transition-colors hover:bg-danger/15 hover:text-danger"
-									aria-label="关闭个股详情"
-									title="关闭"
-								>
-									<X className="h-4 w-4" />
-								</button>
-							</div>
-
-							<div className="col-span-full row-start-2 flex min-w-0 flex-wrap items-center gap-2.5 border-t border-border/50 pt-2 min-[1152px]:col-[2/3] min-[1152px]:row-start-1 min-[1152px]:justify-end min-[1152px]:border-t-0 min-[1152px]:pt-0">
-								<div role="tablist" aria-label="图表视图" className="inline-flex max-w-full flex-wrap items-center rounded border border-border/60 bg-base/60 p-0.5">
-									{tabs.map(({ key, label, icon: Icon }) => (
-										<button
-											key={key}
-											id={`${panelId}-${key}`}
-											type="button"
-											role="tab"
-											aria-selected={view === key}
-											aria-controls={panelId}
-											onClick={() => setView(key)}
-											className={`inline-flex h-6 max-w-full items-center gap-1 rounded px-2.5 text-[11px] transition-colors ${
-												view === key ? 'bg-accent/20 text-accent font-medium' : 'text-muted hover:text-secondary hover:bg-elevated/60'
-											}`}
-										>
-											{Icon && <Icon className="h-3 w-3" />}
-											<span className="truncate">{label}</span>
-										</button>
-									))}
 								</div>
-								{isChartView && <span className="h-4 w-px shrink-0 bg-border/70" />}
-								{/* 区间选择 — 随视图切换 */}
-								{view === 'daily' ? (
-									<div className="contents">
-										<div className="inline-flex shrink-0 items-center rounded border border-border/60 bg-base/60 p-0.5">
-										{PRESETS.map(p => {
-											const isActive = dateSelection === p.months
-											return (
-												<button
-													key={p.label}
-													type="button"
-													aria-pressed={isActive}
-													onClick={() => setDateSelection(p.months)}
-													className={`h-6 shrink-0 whitespace-nowrap rounded px-2.5 text-[11px] transition-colors cursor-pointer
-														${isActive
-															? 'bg-accent/20 text-accent font-medium'
-															: 'text-muted hover:text-secondary hover:bg-elevated/60'
-														}`}
-												>
-													{p.label}
-												</button>
-											)
-										})}
-										</div>
-										<div className="inline-flex shrink-0 items-center gap-2">
-										<DatePicker
-											value={dateRange.start}
-											onChange={start => setDateSelection({ ...dateRange, start })}
-											max={dateRange.end}
-										/>
-										<span className="text-muted/70 text-[10px]">~</span>
-										<DatePicker
-											value={dateRange.end}
-											onChange={end => setDateSelection({ ...dateRange, end })}
-											min={dateRange.start}
-										/>
-										</div>
-									</div>
-								) : view === 'intraday' && (
-									<div className="inline-flex items-center gap-2">
-										<div className="inline-flex shrink-0 items-center rounded border border-border/60 bg-base/60 p-0.5" aria-label="分时周期">
-											{dayOptions.map(days => (
-												<button
-													key={days}
-													type="button"
-													aria-pressed={effectiveIntradayDays === days}
-													onClick={() => selectIntradayDays(days)}
-													className={`h-6 rounded px-2.5 text-[11px] transition-colors ${
-														effectiveIntradayDays === days
-															? 'bg-accent/20 text-accent font-medium'
-															: 'text-muted hover:text-secondary hover:bg-elevated/60'
+
+								<div className="col-span-full row-start-2 flex min-w-0 flex-wrap items-center gap-2.5 border-t border-border/50 pt-2 min-[1152px]:col-[2/3] min-[1152px]:row-start-1 min-[1152px]:justify-end min-[1152px]:border-t-0 min-[1152px]:pt-0">
+									<div role="tablist" aria-label="图表视图" className="inline-flex max-w-full flex-wrap items-center rounded border border-border/60 bg-base/60 p-0.5">
+										{tabs.map(({ key, label, icon: Icon }) => (
+											<button
+												key={key}
+												id={`${panelId}-${key}`}
+												type="button"
+												role="tab"
+												aria-selected={view === key}
+												aria-controls={panelId}
+												onClick={() => setView(key)}
+												className={`inline-flex h-6 max-w-full items-center gap-1 rounded px-2.5 text-[11px] transition-colors ${view === key ? 'bg-accent/20 text-accent font-medium' : 'text-muted hover:text-secondary hover:bg-elevated/60'
 													}`}
-												>
-													{days}日
-												</button>
-											))}
-										</div>
+											>
+												{Icon && <Icon className="h-3 w-3" />}
+												<span className="truncate">{label}</span>
+											</button>
+										))}
 									</div>
-								)}
-							</div>
+									{isChartView && <span className="h-4 w-px shrink-0 bg-border/70" />}
+									{/* 区间选择 — 随视图切换 */}
+									{view === 'daily' ? (
+										<div className="contents">
+											<div className="inline-flex shrink-0 items-center rounded border border-border/60 bg-base/60 p-0.5">
+												{PRESETS.map(p => {
+													const isActive = dateRange.end === today && dateRange.start === klineDateRange(p.months, today).start
+													return (
+														<button
+															key={p.label}
+															type="button"
+															aria-pressed={isActive}
+															onClick={() => setDateSelection(p.months)}
+															className={`h-6 shrink-0 whitespace-nowrap rounded px-2.5 text-[11px] transition-colors cursor-pointer
+														${isActive
+																	? 'bg-accent/20 text-accent font-medium'
+																	: 'text-muted hover:text-secondary hover:bg-elevated/60'
+																}`}
+														>
+															{p.label}
+														</button>
+													)
+												})}
+											</div>
+											<div className="inline-flex shrink-0 items-center gap-2">
+												<DatePicker
+													value={dateRange.start}
+													onChange={start => setDateSelection({ ...dateRange, start })}
+													max={dateRange.end}
+												/>
+												<span className="text-muted/70 text-[10px]">~</span>
+												<DatePicker
+													value={dateRange.end}
+													onChange={end => setDateSelection({ ...dateRange, end })}
+													min={dateRange.start}
+												/>
+											</div>
+										</div>
+									) : view === 'intraday' && !strategyDate && (
+										<div className="inline-flex items-center gap-2">
+											<div className="inline-flex shrink-0 items-center rounded border border-border/60 bg-base/60 p-0.5" aria-label="分时周期">
+												{dayOptions.map(days => (
+													<button
+														key={days}
+														type="button"
+														aria-pressed={effectiveIntradayDays === days}
+														onClick={() => selectIntradayDays(days)}
+														className={`h-6 rounded px-2.5 text-[11px] transition-colors ${effectiveIntradayDays === days
+															? 'bg-accent/20 text-accent font-medium'
+															: 'text-muted hover:text-secondary hover:bg-elevated/60'
+															}`}
+													>
+														{days}日
+													</button>
+												))}
+											</div>
+										</div>
+									)}
+								</div>
 
 							</div>
 						</div>
@@ -517,7 +564,12 @@ export function StockPreviewDialogContent({ symbol, name, onClose, triggerInfo, 
 									<span className="text-[10px] font-semibold text-amber-400">⚡ 触发</span>
 									{triggerInfo.ts && (
 										<span className="text-[11px] text-secondary font-mono">
-											{new Date(triggerInfo.ts).toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' })}
+											{new Date(triggerInfo.ts).toLocaleString('zh-CN', {
+												month: '2-digit',
+												day: '2-digit',
+												hour: '2-digit',
+												minute: '2-digit'
+											})}
 										</span>
 									)}
 								</div>
@@ -570,11 +622,10 @@ export function StockPreviewDialogContent({ symbol, name, onClose, triggerInfo, 
 												<span
 													key={w}
 													title={`近${parseInt(w, 10)}日累计偏离(含实时) / 交易所规则阈值 · 接近度=|偏离|/阈值`}
-													className={`shrink-0 rounded border px-1.5 py-0.5 font-mono text-[11px] ${
-														dominant
-															? 'border-border bg-elevated font-semibold text-foreground'
-															: 'border-border/60 bg-base/40 text-secondary'
-													}`}
+													className={`shrink-0 rounded border px-1.5 py-0.5 font-mono text-[11px] ${dominant
+														? 'border-border bg-elevated font-semibold text-foreground'
+														: 'border-border/60 bg-base/40 text-secondary'
+														}`}
 												>
 													{parseInt(w, 10)}日{' '}
 													<span className={info.value >= 0 ? 'text-bull' : 'text-bear'}>{fmtPct(info.value)}</span>
@@ -596,7 +647,7 @@ export function StockPreviewDialogContent({ symbol, name, onClose, triggerInfo, 
 						<div role="tabpanel" id={panelId} aria-labelledby={`${panelId}-${view}`} className="min-h-0 flex-1 overflow-auto p-3 sm:px-4 sm:py-3">
 							{view === 'daily' ? (
 								/* 主体按市场选实现(注册表见 StockDetailBody): 本组件不写
-								   `market === 'HK' ? … : …`。source 为 null 时由注册表如实报错。 */
+								 `market === 'HK' ? … : …`。source 为 null 时由注册表如实报错。 */
 								<StockDetailBody
 									source={source}
 									onAssetType={handleAssetType}
@@ -608,45 +659,58 @@ export function StockPreviewDialogContent({ symbol, name, onClose, triggerInfo, 
 									customIndicators
 									height={420}
 									showIntraday
+									strategyDate={strategyDate}
 									dateRange={dateRange}
 									visibleBars={dailyVisibleBars}
 									priceLines={monitorPriceLines}
 									// 双击 K 线建点位提醒属监控能力: 关闭时不传回调, 图表就不会挂这个手势
 									onPriceDoubleClick={capabilities?.monitor === true ? openPriceAlert : undefined}
-									refetchIntervalMs={intradayRefetchMs}
+									refetchIntervalMs={historical ? undefined : intradayRefetchMs}
 									prefetchSymbols={prefetchSymbols}
 									intradayDays={effectiveIntradayDays}
 									addedDate={addedDate}
 								/>
 							) : view === 'intraday' ? (
 								<div className="flex min-w-0 flex-col gap-4">
-								<StockPanel
-									onAssetType={handleAssetType}
-									symbol={symbol}
-									renderer="lightweight"
-									showQuoteIdentity={!name}
-									showInfoBarCustomizer={!preferencesLoading}
-									onCustomizeInfoBar={openInfoBarSettings}
-									dateRange={dateRange}
-									infoBarOnly
-									prefetchSymbols={prefetchSymbols}
-									intradayDays={effectiveIntradayDays}
-									addedDate={addedDate}
-								/>
-								<StockMultiDayIntradayChart
-									customIndicators
-									symbol={symbol}
-									renderer="lightweight"
-									days={effectiveIntradayDays}
-									height={480}
-									refetchIntervalMs={intradayRefetchMs}
-									priceLines={monitorPriceLines}
-									onPriceDoubleClick={openPriceAlert}
-								/>
+									<StockPanel
+										onAssetType={handleAssetType}
+										symbol={symbol}
+										renderer="lightweight"
+										showQuoteIdentity={!name}
+										showInfoBarCustomizer={!preferencesLoading}
+										onCustomizeInfoBar={openInfoBarSettings}
+										dateRange={intradayQuoteRange}
+										infoBarOnly
+										strategyDate={strategyDate}
+										prefetchSymbols={prefetchSymbols}
+										intradayDays={effectiveIntradayDays}
+										addedDate={addedDate}
+									/>
+									{strategyDate ? <StockIntradayChart
+										customIndicators
+										strategyReview
+										symbol={symbol}
+										date={strategyDate}
+										renderer="lightweight"
+										height={480}
+										refetchIntervalMs={historical ? undefined : intradayRefetchMs}
+										priceLines={monitorPriceLines}
+										onPriceDoubleClick={openPriceAlert}
+									/> : <StockMultiDayIntradayChart
+										customIndicators
+										symbol={symbol}
+										renderer="lightweight"
+										days={effectiveIntradayDays}
+										height={480}
+										refetchIntervalMs={intradayRefetchMs}
+										priceLines={monitorPriceLines}
+										onPriceDoubleClick={openPriceAlert}
+									/>}
 								</div>
 							) : selectedTab && TabContent && (
 								<ExtensionBoundary key={`${selectedTab.id}:${symbol}`} extensionId={selectedTab.extensionId}>
-									<Suspense fallback={<div role="status" className="text-xs text-muted">加载中…</div>}>
+									<Suspense fallback={
+										<div role="status" className="text-xs text-muted">加载中…</div>}>
 										<TabContent symbol={symbol} name={name ?? null} />
 									</Suspense>
 								</ExtensionBoundary>

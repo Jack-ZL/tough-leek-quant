@@ -53,6 +53,7 @@ interface Props {
 	extColumns?: string
 	/** 加入自选日 (北京时间 YYYY-MM-DD); 有值时日K主图绘制「自选」竖虚线 */
 	addedDate?: string | null
+	strategyDate?: string
 	/**
 	 * 日K查询配置注入点。缺省 = A 股 `klineDailyQueryOptions`。
 	 *
@@ -171,6 +172,7 @@ export function StockDailyKChart({
 	onPriceDoubleClick,
 	extColumns,
 	addedDate,
+	strategyDate,
 	queryOptions,
 	emptyHint,
 }: Props) {
@@ -343,6 +345,7 @@ export function StockDailyKChart({
 								? { indicatorRows: kline.data?.rows, indicatorRevision: kline.dataUpdatedAt }
 								: { activeIndicators, showMA, volumeCompare })}
 							markers={allMarkers}
+							strategyDate={strategyDate}
 							ranges={ranges}
 							priceLines={priceLines}
 							height={chartHeight - (renderer === 'lightweight' ? CHART_LAYOUT.toolbar : 22)}

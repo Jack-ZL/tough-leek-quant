@@ -33,6 +33,8 @@ export interface StockDetailProps {
 	/** 初始可见蜡烛根数 (默认 60); 'all' = 初始适配显示全部数据。 */
 	visibleBars?: number | 'all'
 	showIntraday?: boolean
+	/** 从策略结果进入时，日 K 标记该交易日（A 股主体透传给 StockPanel）。 */
+	strategyDate?: string
 	priceLines?: ChartPriceLine[]
 	onPriceDoubleClick?: (price: number, currentPrice: number) => void
 	onAssetType?: (assetType: 'stock' | 'etf' | 'index') => void

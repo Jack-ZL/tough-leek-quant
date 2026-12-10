@@ -10,7 +10,7 @@ import { type Market } from '@/lib/market'
 
 /** 日K修正后的直接消费查询; SSE 与数据页共用, 不扩散到分钟和财务数据。 */
 export const DAILY_DATA_QUERY_PREFIXES = new Set([
-	'screener-cached', 'screener-kline-batch', 'market-snapshot', 'overview-market',
+	'screener-cached', 'screener-kline-batch', 'screener-trading-dates', 'market-snapshot', 'overview-market',
 	'index-quotes', 'index-daily', 'watchlist-enriched', 'kline-batch', 'kline', 'kline-latest', 'stock-levels',
 	'regime-history', 'regime-latest', 'regime-states', 'regime-coverage', 'regime-phases', 'regime-mainline',
 ])
@@ -145,7 +145,7 @@ export const QK = {
 	// 导致每次都拉 TickFlow 触限流。分时图用固定 refetchInterval 刷新即可。
 	// 同上不嵌 symbols: 单 key + 按 symbol 增量合并, 请求集合由视口收敛
 	// (见 lib/minuteBatchIncremental.ts)。
-	minuteBatch: () => ['minute-batch'] as const,
+	minuteBatch: (date?: string) => date ? ['minute-batch', date] as const : ['minute-batch'] as const,
 	// 🔴 market 必须进 key: 自选页切市场后若仍复用同一 key, react-query 会把上一个
 	// 市场的缓存结果当当前市场渲染(串市场), 且 staleTime 内连请求都不发。
 	instrumentSearch: (q: string, assetTypes?: string, market?: string) =>
@@ -153,6 +153,7 @@ export const QK = {
 
 	// Screener
 	screener: ['screener'] as const,
+	screenerTradingDates: (assetType: 'stock' | 'etf') => ['screener-trading-dates', assetType] as const,
 	screenerStrategies: (assetType: string = 'stock', timeframe: '1d' | '1m' | 'all' = '1d') => ['screener-strategies', assetType, timeframe] as const,
 	/** 策略池 v2 (后端权威: 条目/分组/档案库), 排序是本地视图偏好不进 key */
 	strategyPool: ['strategy-pool'] as const,
@@ -160,6 +161,7 @@ export const QK = {
 		['strategies', assetType, timeframe, includeResearch] as const,
 	screenerCachedPrefix,
 	screenerCachedSummary: [...screenerCachedPrefix, 'summary'] as const,
+	screenerSummaryForDate: (asOf: string, taskId?: string) => [...screenerCachedPrefix, 'summary', asOf, taskId ?? ''] as const,
 	screenerCachedResult: (strategyId: string, asOf?: string, ext?: string, events = false) => [...screenerCachedPrefix, 'strategy', strategyId, asOf ?? '', ext ?? '', ...candleEventKey(events)] as const,
 	screenerCached: (asOf?: string, ext?: string, events = false) => [...screenerCachedPrefix, 'all', asOf ?? '', ext ?? '', ...candleEventKey(events)] as const,
 	screenerKlineBatch: (asOf: string, symbols: string, days: number, events: boolean) => ['screener-kline-batch', asOf, days, events, symbols] as const,

@@ -4889,10 +4889,11 @@ export interface StockProfileResponse<T = StockProfileRow> {
 }
 
 // ===== API surface =====
-function listQuoteParams(extColumns?: string, includeEvents = false): string {
+function listQuoteParams(extColumns?: string, includeEvents = false, asOf?: string): string {
 	const params = new URLSearchParams()
 	if (extColumns) params.set('ext_columns', extColumns)
 	if (includeEvents) params.set('include_events', 'true')
+	if (asOf) params.set('as_of', asOf)
 	return params.size ? `?${params}` : ''
 }
 
@@ -6362,6 +6363,8 @@ export const api = {
 	),
 	dataVersions: () => request<{ versions: Record<string, string> }>('/api/intraday/data-versions', { quiet: true }),
 
+	screenerTradingDates: (assetType: 'stock' | 'etf') =>
+		request<{ available_dates: string[]; holiday_dates: string[] }>(`/api/screener/trading-dates?asset_type=${assetType}`, { quiet: true }),
 	// timeframe='all' 时不传参数 → 后端不过滤周期, 返回日线+分钟合并列表
 	screenerStrategies: async (assetType?: 'stock' | 'etf' | 'index', timeframe: '1d' | '1m' | 'all' = '1d') => {
 		const data = await request<{
@@ -6415,20 +6418,24 @@ export const api = {
 			})
 		},
 		),
-	screenerCachedSummary: (taskId?: string) =>
-		request<ScreenerCachedSummary>('/api/screener/cached-summary' + (taskId ? `?task_id=${encodeURIComponent(taskId)}` : '')),
-	screenerCachedResult: (strategyId: string, extColumns?: string, includeEvents = false) =>
+	screenerCachedSummary: (taskId?: string, asOf?: string) => {
+		const params = new URLSearchParams()
+		if (taskId) params.set('task_id', taskId)
+		if (asOf) params.set('as_of', asOf)
+		return request<ScreenerCachedSummary>(`/api/screener/cached-summary${params.size ? `?${params}` : ''}`)
+	},
+	screenerCachedResult: (strategyId: string, extColumns?: string, includeEvents = false, asOf?: string) =>
 		request<ScreenerCachedResult>(
-			`/api/screener/cached-result/${encodeURIComponent(strategyId)}${listQuoteParams(extColumns, includeEvents)}`,
+			`/api/screener/cached-result/${encodeURIComponent(strategyId)}${listQuoteParams(extColumns, includeEvents, asOf)}`,
 		),
-	screenerCached: (extColumns?: string, includeEvents = false) =>
+	screenerCached: (extColumns?: string, includeEvents = false, asOf?: string) =>
 		request<{
 			as_of: string | null;
 			results: Record<string, { total: number; as_of: string; rows: any[] }>;
 			today_ever_matched: Record<string, string[]> | null;
 			today_ever_rows: Record<string, Record<string, any>> | null;
 			updated_at: number | null
-		}>(`/api/screener/cached${listQuoteParams(extColumns, includeEvents)}`),
+		}>(`/api/screener/cached${listQuoteParams(extColumns, includeEvents, asOf)}`),
 	// 全市场轻量行情快照 (概念/行业板块页、维度成分股弹窗)。
 	// 🔴 market 是**必填**参数: 缺省值会让 `queryFn: api.marketSnapshot` 这种直接把
 	// 函数交给 react-query 的写法把 QueryFunctionContext 当 market 传进去 (静默变成

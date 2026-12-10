@@ -303,7 +303,7 @@ git fetch origin && git reset --hard origin/main
 
 ## 文档与社区
 
-[操作说明书](./操作说明书.md)　 [功能手册](./docs/features.md)　 [用通达信公式写因子](./docs/factor-tdx-guide.md)　 [完整文档索引](./docs/README.md)　 [0.4.3 版本说明](./docs/release-v0.4.3.md)　 [贡献指南](./CONTRIBUTING.md)　 [版本记录](https://github.com/shy3130/tough-leek-quant/releases)
+[操作说明书](./操作说明书.md)　 [功能手册](./docs/features.md)　 [用通达信公式写因子](./docs/factor-tdx-guide.md)　 [完整文档索引](./docs/README.md)　 [0.4.4 版本说明](./docs/release-v0.4.4.md)　 [贡献指南](./CONTRIBUTING.md)　 [版本记录](https://github.com/shy3130/tough-leek-quant/releases)
 
 <a id="community"></a>
 <a id="️-支持与交流"></a>
