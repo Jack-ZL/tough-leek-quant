@@ -1,4 +1,5 @@
 import type { Config } from 'tailwindcss'
+// @ts-ignore
 import animate from 'tailwindcss-animate'
 
 // 设计语言 §6.0:暗色为主 + 电光蓝强调 + 等宽数字
