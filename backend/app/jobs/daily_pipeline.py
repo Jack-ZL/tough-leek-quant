@@ -24,7 +24,7 @@ from apscheduler.triggers.interval import IntervalTrigger
 from app.config import settings
 from app.data_providers.capability_set import Cap, CapabilitySet
 from app.indicators.pipeline import filter_halt_days, run_pipeline
-from app.market_time import cn_today
+from app.market_time import cn_now, cn_today
 from app.parquet import parquet_glob
 from app.repository import KlineRepository
 from app.services import index_sync, instrument_sync, kline_sync
@@ -1176,11 +1176,105 @@ def _scheduled_pipeline_task(pipeline_fn) -> None:
         )
 
 
+def _run_pipeline_paused(repo: KlineRepository, capset: CapabilitySet,
+                         on_progress: ProgressCb | None = None) -> dict:
+    """盘后管道执行体: 暂停实时行情 → run_now → 刷内存缓存。
+
+    cron 调度与复盘补跑共用, 保证两条路径语义一致:
+    - 与手动触发 (/api/pipeline/run) 对齐: 管道落盘后重建 Polars 内存缓存,
+      否则 live_agg 的昨日连板数等基准列会停留在旧交易日。
+    - 用 app.state 上的**实时** capset(周期重探会热更新它), 而非启动时捕获的
+      旧 capset —— 否则 Key 中途过期/续费后, 调度管道仍按旧档位打端点。
+    - 管道运行期间暂停实时行情取数, 防止覆写同一批 parquet 竞态。
+    - 即便有阶段软失败(run_now 末尾抛 PipelineStageError), 已落盘的日K/enriched
+      仍需刷进内存缓存。放 finally 保证部分成功也生效; 随后异常继续上抛,
+      由 _run_tracked 标记任务 failed。
+    """
+    app_state = _get_app_state()
+    capset_live = getattr(app_state, "capabilities", None) or capset
+    qs = getattr(app_state, "quote_service", None)
+    try:
+        if qs:
+            with qs.paused():
+                result = run_now(repo, capset_live, on_progress=on_progress)
+        else:
+            result = run_now(repo, capset_live, on_progress=on_progress)
+    finally:
+        repo.refresh_cache()
+    return result
+
+
 # ================================================================
 # 定时复盘 (AI 大盘复盘报告)
 # ================================================================
 
 REVIEW_JOB_ID = "scheduled_review"
+
+#: 复盘数据新鲜度门控预算: 等待已有管道 job 的上限与轮询间隔。
+#: 补跑一旦发起则等其自然终态(线程不可取消), 预算只约束等待与是否再发起。
+_REVIEW_DATA_TIMEOUT_S = 15 * 60
+_REVIEW_DATA_POLL_S = 5.0
+
+
+def _expected_review_date() -> _date:
+    """复盘期望数据日: 过了盘后定版线(15:35)期望今天, 否则上一交易日。
+
+    复用 ai_data_quality 的权威实现(同源 cutoff + fuyao 交易日历, 日历缺失
+    回退周几近似): 节假日回退最近交易日; 用户把复盘调早到 15:00-15:35 的
+    即时复盘期望上一交易日, 不触发补跑。
+    """
+    from app.services.ai_data_quality import _expected_last_trading_day
+
+    now = cn_now()
+    return _expected_last_trading_day(now.date(), (now.hour, now.minute))
+
+
+async def _ensure_review_data_fresh(repo) -> str | None:
+    """复盘生成前确保 enriched 已更新到期望交易日, 返回滞后警告(None=新鲜)。
+
+    数据落后时: 已有管道 job 在跑(含用户手动触发) → 轮询等待其终态;
+    否则补跑一次管道(复用 _run_tracked 单飞/执行槽/终态落盘, 不并发)。
+    补跑失败/等待超时后数据仍旧 → 返回警告文案, 由调用方带警告照常推送,
+    绝不静默推旧数据。repo=None(测试路径)跳过门控。
+    """
+    import asyncio
+    import time
+
+    from app.services.pipeline_jobs import job_store
+
+    if repo is None:
+        return None
+    expected = _expected_review_date()
+    latest = repo.enriched_latest_date()
+    if latest is not None and latest >= expected:
+        return None
+
+    app_state = _get_app_state()
+    capset = getattr(app_state, "capabilities", None) if app_state else None
+    deadline = time.monotonic() + _REVIEW_DATA_TIMEOUT_S
+    attempted = False
+    while True:
+        latest = repo.enriched_latest_date()
+        if latest is not None and latest >= expected:
+            return None
+        if time.monotonic() >= deadline:
+            break
+        if job_store.active_id():
+            await asyncio.sleep(_REVIEW_DATA_POLL_S)
+            continue
+        if attempted or capset is None:
+            break
+        attempted = True
+        logger.info("review data stale (latest=%s expected=%s), catching up pipeline",
+                    latest, expected)
+        await asyncio.to_thread(
+            _run_tracked,
+            lambda on_progress: _run_pipeline_paused(repo, capset, on_progress),
+            "review_data_catchup",
+        )
+    logger.warning("review data still stale after gate: latest=%s expected=%s",
+                   latest, expected)
+    return f"数据截至 {latest or '未知'}，当日({expected})数据未同步"
 
 
 async def _run_scheduled_review(repo) -> None:
@@ -1206,6 +1300,17 @@ async def _run_scheduled_review(repo) -> None:
         app_state = _get_app_state()
         quote_service = getattr(app_state, "quote_service", None) if app_state else None
         depth_service = getattr(app_state, "depth_service", None) if app_state else None
+
+        # 数据新鲜度门控: enriched 落后期望交易日时等待/补跑盘后管道,
+        # 仍旧则带警告照常推送(不静默推旧数据)。repo=None 测试路径跳过。
+        stale_warning = await _ensure_review_data_fresh(repo)
+        if stale_warning and quote_service:
+            quote_service.push_alerts([{
+                "source": "market",
+                "type": "review_stale_data",
+                "message": f"复盘{stale_warning}",
+                "severity": "warn",
+            }])
 
         content, meta = await _stream_review_with_retry(repo, quote_service, depth_service)
         if not content:
@@ -1246,6 +1351,9 @@ async def _run_scheduled_review(repo) -> None:
         # 由用户对当日报告显式确认后才推; auto 时保持既有自动推送行为。
         # 失败静默降级, 不影响已归档的报告。
         if _prefs.get_review_push_mode() == "auto":
+            # 归档体保持干净(旧日期的有效复盘), 滞后警告只注入推送。
+            if stale_warning:
+                meta = {**meta, "stale_warning": stale_warning}
             _maybe_push_review(content, meta)
     except Exception as e:  # noqa: BLE001
         logger.exception("scheduled review failed: %s", e)
@@ -1338,6 +1446,13 @@ def _maybe_push_review(content: str, meta: dict) -> None:
         if not channels:
             return
 
+        # 数据滞后警告: 标题加前缀 + 正文顶部醒目提示, 各渠道一次覆盖。
+        warning = meta.get("stale_warning")
+        title = "每日复盘"
+        if warning:
+            title = "[数据滞后] 每日复盘"
+            content = f"**警告：{warning}**\n\n{content}"
+
         emotion = f"{meta.get('emotion_label') or ''}".strip()
         as_of = meta.get("as_of") or ""
         subtitle = as_of + (f" · 情绪 {emotion}" if emotion else "")
@@ -1350,7 +1465,7 @@ def _maybe_push_review(content: str, meta: dict) -> None:
                     continue
                 secret = preferences.get_feishu_webhook_secret()
                 ok = webhook_adapter.send_feishu_card(
-                    url, "每日复盘", subtitle, content, secret
+                    url, title, subtitle, content, secret
                 )
                 logger.info("review push(feishu) %s", "sent" if ok else "failed")
             elif ch == "wecom":
@@ -1361,7 +1476,7 @@ def _maybe_push_review(content: str, meta: dict) -> None:
                 # 企业微信 markdown 标题已含一级标题, subtitle 拼到正文首行
                 full_body = (f"**{subtitle}**\n\n{content}" if subtitle else content)
                 ok = webhook_adapter.send_wecom_markdown(
-                    url, "每日复盘", full_body
+                    url, title, full_body
                 )
                 logger.info("review push(wecom) %s", "sent" if ok else "failed")
             elif ch == "dingtalk":
@@ -1372,7 +1487,7 @@ def _maybe_push_review(content: str, meta: dict) -> None:
                 # 钉钉 markdown 标题已含一级标题, subtitle 拼到正文首行
                 full_body = (f"**{subtitle}**\n\n{content}" if subtitle else content)
                 ok = webhook_adapter.send_dingtalk_markdown(
-                    url, "每日复盘", full_body, preferences.get_dingtalk_webhook_secret()
+                    url, title, full_body, preferences.get_dingtalk_webhook_secret()
                 )
                 logger.info("review push(dingtalk) %s", "sent" if ok else "failed")
             elif ch == "custom":
@@ -1382,7 +1497,7 @@ def _maybe_push_review(content: str, meta: dict) -> None:
                     continue
                 ok = webhook_adapter.send_custom(
                     url,
-                    "每日复盘",
+                    title,
                     content,
                     "market_review",
                     meta,
@@ -1399,7 +1514,7 @@ def _maybe_push_review(content: str, meta: dict) -> None:
                 ok = email_adapter.send_email(
                     config,
                     secrets_store.get_email_smtp_password(),
-                    "每日复盘",
+                    title,
                     email_body,
                     html_body=markdown_html.markdown_to_html(email_body),
                 )
@@ -1462,28 +1577,9 @@ def start_scheduler(repo: KlineRepository, capset: CapabilitySet) -> AsyncIOSche
     )
 
     # 盘后: 日 K + enriched（时间由偏好决定）
+    # 执行体提为模块级 _run_pipeline_paused, 复盘补跑复用同语义(暂停行情+刷缓存)。
     def _pipeline_then_refresh(on_progress=None):
-        # 与手动触发 (/api/pipeline/run) 对齐: 管道落盘后重建 Polars 内存缓存,
-        # 否则 live_agg 的昨日连板数等基准列会停留在旧交易日, 次日开盘连板梯队
-        # 整体少算一档 (仅手动触发或重启才会刷缓存, cron 调度路径此前漏了这步)。
-        # 用 app.state 上的**实时** capset(周期重探会热更新它), 而非启动时捕获的
-        # 旧 capset —— 否则 Key 中途过期/续费后, 调度管道仍按旧档位打端点。
-        app_state = _get_app_state()
-        capset_live = getattr(app_state, "capabilities", None) or capset
-        # 管道运行期间暂停实时行情取数, 防止覆写同一批 parquet 竞态
-        qs = getattr(app_state, "quote_service", None)
-        try:
-            if qs:
-                with qs.paused():
-                    result = run_now(repo, capset_live, on_progress=on_progress)
-            else:
-                result = run_now(repo, capset_live, on_progress=on_progress)
-        finally:
-            # 即便有阶段软失败(run_now 末尾抛 PipelineStageError), 已落盘的日K/enriched
-            # 仍需刷进内存缓存, 否则 live_agg 基准列停留在旧交易日。放 finally 保证部分
-            # 成功也生效; 随后异常继续上抛, 由 _run_tracked 标记任务 failed。
-            repo.refresh_cache()
-        return result
+        return _run_pipeline_paused(repo, capset, on_progress)
 
     scheduler.add_job(
         lambda: _scheduled_pipeline_task(_pipeline_then_refresh),
