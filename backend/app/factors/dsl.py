@@ -16,13 +16,24 @@ from __future__ import annotations
 
 import copy
 import math
-import re
 from dataclasses import dataclass, field
 from functools import lru_cache
 from typing import Any
 
 import polars as pl
+from tivelo_backtest.research.dsl import (  # noqa: F401
+    _KEYWORDS,
+    _TOKEN_RE,
+    DslError,
+    _ast_depth,
+    _collect_identifiers,
+    _const_value,
+    _Parser,
+    _safe_div,
+    _tokenize,
+)
 
+from app.backtest.shared_research import HAS_SHARED_RESEARCH
 from app.factors.registry import factor_dependencies, factor_warmup_bars, get_factor
 
 FACTOR_COLUMN = "__dsl_factor__"
@@ -107,22 +118,6 @@ RECURSIVE_WARMUP_FLOOR: dict[str, int] = {"ts_barslast": 250, "ts_barssince": 25
 
 
 @dataclass
-class DslError:
-    code: str
-    message: str
-    offset: int = 0
-    detail: dict[str, Any] = field(default_factory=dict)
-
-    def to_dict(self) -> dict:
-        return {
-            "code": self.code,
-            "message": self.message,
-            "position": {"offset": self.offset, "line": 1},
-            "detail": self.detail,
-        }
-
-
-@dataclass
 class CompiledFormula:
     ok: bool
     errors: list[DslError] = field(default_factory=list)
@@ -137,31 +132,6 @@ class CompiledFormula:
 
 
 # ---------------------------------------------------------------- tokenizer
-
-_TOKEN_RE = re.compile(
-    r"\s*(?:(?P<num>\d+(?:\.\d+)?)|(?P<ident>[A-Za-z_][A-Za-z0-9_]*)|(?P<op>>=|<=|==|!=|[+\-*/><(),]))"
-)
-_KEYWORDS = frozenset({"and", "or", "not"})
-
-
-def _tokenize(text: str) -> tuple[list[tuple[str, Any, int]], DslError | None]:
-    tokens: list[tuple[str, Any, int]] = []
-    pos = 0
-    while pos < len(text):
-        match = _TOKEN_RE.match(text, pos)
-        if match is None or match.end() == pos:
-            rest = text[pos:].strip()
-            if not rest:
-                break
-            return [], DslError("E014", f"语法错误: 无法识别的字符 '{rest[0]}'", offset=pos)
-        if match.group("num") is not None:
-            tokens.append(("num", float(match.group("num")), match.start("num")))
-        elif match.group("ident") is not None:
-            tokens.append(("ident", match.group("ident"), match.start("ident")))
-        else:
-            tokens.append(("op", match.group("op"), match.start("op")))
-        pos = match.end()
-    return tokens, None
 
 
 # ------------------------------------------------------------------- parser
@@ -321,27 +291,6 @@ class _Parser:
 
 
 # ---------------------------------------------------------- semantic checks
-
-
-def _ast_depth(node: dict) -> int:
-    if not node["children"]:
-        return 1
-    return 1 + max(_ast_depth(child) for child in node["children"])
-
-
-def _collect_identifiers(node: dict, found: set[str]) -> None:
-    if node["kind"] == "col":
-        found.add(node["value"])
-    for child in node["children"]:
-        _collect_identifiers(child, found)
-
-
-def _const_value(node: dict) -> float | None:
-    if node["kind"] == "num":
-        return float(node["value"])
-    if node["kind"] == "unary" and node["value"] == "-" and node["children"][0]["kind"] == "num":
-        return -float(node["children"][0]["value"])
-    return None
 
 
 def _check_call(node: dict, errors: list[DslError], *, chart: bool) -> dict[str, float]:
@@ -542,11 +491,12 @@ def _rolling_apply(inner: pl.Expr, op: str, n: int, extra: dict[str, float]) -> 
     raise AssertionError(op)
 
 
-def _compile_node(node: dict) -> tuple[pl.Expr | None, bool, bool]:
-    """返回 (expr, needs_symbol_window, is_bool)。
+def _compile_node_local(node: dict) -> tuple[pl.Expr | None, bool, bool]:
+    """本地超集编译器: 返回 (expr, needs_symbol_window, is_bool)。
 
-    needs_symbol_window=True 表示该子树含 ts 窗口逻辑但尚未挂 over;
-    由非时序上下文的调用方挂 over("symbol"), 时序上下文继续向内传递。
+    在 tivelo 共享实现之上额外支持 P1-17 的逻辑 not 一元与 ts_barslast/ts_barssince
+    (后者经 _compile_call 回调)。needs_symbol_window=True 表示该子树含 ts 窗口逻辑
+    但尚未挂 over; 由非时序上下文的调用方挂 over("symbol"), 时序上下文继续向内传递。
     """
     kind = node["kind"]
     if kind == "num":
@@ -555,7 +505,7 @@ def _compile_node(node: dict) -> tuple[pl.Expr | None, bool, bool]:
         # 基准列/base 因子/虚拟因子统一以列引用; 虚拟因子由调用方物化 (运行期缺列 fail-closed)
         return pl.col(node["value"]), False, False
     if kind == "unary":
-        operand, needs_window, _ = _compile_node(node["children"][0])
+        operand, needs_window, _ = _compile_node_local(node["children"][0])
         if operand is None:
             return None, False, False
         if node["value"] == "not":
@@ -564,8 +514,8 @@ def _compile_node(node: dict) -> tuple[pl.Expr | None, bool, bool]:
         return -operand, needs_window, False
     if kind == "bin":
         op = node["value"]
-        left, left_window, _ = _compile_node(node["children"][0])
-        right, right_window, _ = _compile_node(node["children"][1])
+        left, left_window, _ = _compile_node_local(node["children"][0])
+        right, right_window, _ = _compile_node_local(node["children"][1])
         if left is None or right is None:
             return None, False, False
         if left_window:
@@ -590,6 +540,27 @@ def _compile_node(node: dict) -> tuple[pl.Expr | None, bool, bool]:
     if kind == "call":
         return _compile_call(node)
     return None, False, False
+
+
+def _has_not_unary(node: dict) -> bool:
+    if node["kind"] == "unary" and node["value"] == "not":
+        return True
+    return any(_has_not_unary(child) for child in node.get("children", []))
+
+
+if HAS_SHARED_RESEARCH:
+    from tivelo_backtest.research.dsl import _compile_node as _compile_shared_node
+
+    def _compile_node(node: dict) -> tuple[pl.Expr | None, bool, bool]:
+        # tivelo 0.1.0a7 共享 _compile_node 的 unary 仅支持负号, 不含逻辑 not;
+        # 含 not 的表达式整棵走本地超集编译器, 其余委托共享实现。
+        # ts_barslast/ts_barssince 等扩展算子经 compile_call 回调本地 _compile_call。
+        if _has_not_unary(node):
+            return _compile_node_local(node)
+        return _compile_shared_node(node, compile_call=_compile_call)
+else:
+    def _compile_node(node: dict) -> tuple[pl.Expr | None, bool, bool]:
+        return _compile_node_local(node)
 
 
 def _compile_call(node: dict) -> tuple[pl.Expr | None, bool, bool]:

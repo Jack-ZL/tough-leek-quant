@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { createChart, AreaSeries, BaselineSeries, LineSeries, ColorType, CrosshairMode, LineStyle, LineType,
-  type AutoscaleInfo, type IChartApi, type ISeriesApi, type SeriesType, type Time, type MouseEventParams } from 'lightweight-charts'
+import {
+	createChart, AreaSeries, BaselineSeries, LineSeries, ColorType, CrosshairMode, LineStyle, LineType,
+	type AutoscaleInfo, type IChartApi, type ISeriesApi, type SeriesType, type Time, type MouseEventParams
+} from 'lightweight-charts'
 import type { StrategyBacktestResult } from '@/lib/api'
 import { useChartTheme } from '@/lib/theme'
 import { timeKey } from '@/lib/lightweight-model'
@@ -25,9 +27,9 @@ const MAIN_PRICE_MARGINS = { top: 0.08, bottom: 0.06 }
 
 const moneyFmt = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 0 })
 const axisMoneyFmt = (v: number) => {
-  if (Math.abs(v) >= 100_000_000) return `${(v / 100_000_000).toFixed(1)}亿`
-  if (Math.abs(v) >= 10_000) return `${(v / 10_000).toFixed(0)}万`
-  return moneyFmt.format(v)
+	if (Math.abs(v) >= 100_000_000) return `${(v / 100_000_000).toFixed(1)}亿`
+	if (Math.abs(v) >= 10_000) return `${(v / 10_000).toFixed(0)}万`
+	return moneyFmt.format(v)
 }
 
 export function StrategyNavChart({ result }: Props) {
@@ -80,22 +82,31 @@ export function StrategyNavChart({ result }: Props) {
 		const theme = ct
 		const chart = createChart(hostRef.current, {
 			autoSize: true,
-			layout: { background: { type: ColorType.Solid, color: 'transparent' }, textColor: theme.text,
+			layout: {
+				background: { type: ColorType.Solid, color: 'transparent' }, textColor: theme.text,
 				fontFamily: 'JetBrains Mono, monospace', fontSize: 10, attributionLogo: false,
-				panes: { separatorColor: theme.border, separatorHoverColor: theme.crosshair, enableResize: true } },
+				panes: { separatorColor: theme.border, separatorHoverColor: theme.crosshair, enableResize: true }
+			},
 			grid: { vertLines: { visible: false }, horzLines: { color: theme.grid } },
-			crosshair: { mode: CrosshairMode.Normal,
+			crosshair: {
+				mode: CrosshairMode.Normal,
 				vertLine: { color: theme.crosshair, labelBackgroundColor: theme.crosshairLabelBg },
-				horzLine: { color: theme.crosshair, labelBackgroundColor: theme.crosshairLabelBg } },
+				horzLine: { color: theme.crosshair, labelBackgroundColor: theme.crosshairLabelBg }
+			},
 			rightPriceScale: { borderVisible: false, minimumWidth: 52, scaleMargins: MAIN_PRICE_MARGINS },
 			leftPriceScale: { visible: false, borderVisible: false, minimumWidth: 44, scaleMargins: MAIN_PRICE_MARGINS },
-			timeScale: { borderColor: theme.border, fixLeftEdge: true, fixRightEdge: true, minBarSpacing: 0.5,
-				tickMarkFormatter: (time: Time) => timeKey(time).slice(2, 10) },
+			timeScale: {
+				borderColor: theme.border, fixLeftEdge: true, fixRightEdge: true, minBarSpacing: 0.5,
+				tickMarkFormatter: (time: Time) => timeKey(time).slice(2, 10)
+			},
 			localization: { locale: 'zh-CN', timeFormatter: (time: Time) => timeKey(time) },
 		})
 		chartRef.current = chart
 		const onMove = (event: MouseEventParams<Time>) => {
-			if (event.time == null) { setHover(null); return }
+			if (event.time == null) {
+				setHover(null);
+				return
+			}
 			const key = timeKey(event.time)
 			setHover(rowsRef.current.findIndex(r => r.date === key))
 		}
@@ -117,8 +128,10 @@ export function StrategyNavChart({ result }: Props) {
 			layout: { textColor: ct.text, panes: { separatorColor: ct.border } },
 			grid: { horzLines: { color: ct.grid } },
 			timeScale: { borderColor: ct.border },
-			crosshair: { vertLine: { color: ct.crosshair, labelBackgroundColor: ct.crosshairLabelBg },
-				horzLine: { color: ct.crosshair, labelBackgroundColor: ct.crosshairLabelBg } },
+			crosshair: {
+				vertLine: { color: ct.crosshair, labelBackgroundColor: ct.crosshairLabelBg },
+				horzLine: { color: ct.crosshair, labelBackgroundColor: ct.crosshairLabelBg }
+			},
 		})
 	}, [ct])
 
@@ -129,14 +142,25 @@ export function StrategyNavChart({ result }: Props) {
 		const sameRun = runRef.current === (result.run_id ?? null)
 		const view = sameRun ? chart.timeScale().getVisibleLogicalRange() : null
 		runRef.current = result.run_id ?? null
-		for (const series of seriesRef.current) { try { chart.removeSeries(series) } catch { /* 实例已销毁 */ } }
+		for (const series of seriesRef.current) {
+			try {
+				chart.removeSeries(series)
+			} catch { /* 实例已销毁 */
+			}
+		}
 		seriesRef.current = []
 		if (rows.length === 0) return
 
 		// 仓位与净值共用主图区, 各自保留资金与百分比刻度; 回撤紧接其下。
+		// 全量模式净值从 1.0 起算 (无资金上限单位净值), 保留小数避免坐标/读数全四舍五入成整数 "1"。
+		const isUnitNav = result.stats?.mode === 'full'
 		const nav = chart.addSeries(AreaSeries, {
 			lineColor: NAV_COLOR, lineWidth: 1, topColor: 'rgba(59,130,246,0.14)', bottomColor: 'rgba(59,130,246,0.01)',
-			priceFormat: { type: 'custom', formatter: axisMoneyFmt, minMove: 0.01 },
+			priceFormat: {
+				type: 'custom',
+				formatter: isUnitNav ? (v: number) => v.toFixed(2) : axisMoneyFmt,
+				minMove: isUnitNav ? 0.001 : 0.01,
+			},
 		}, 0)
 		nav.setData(rows.map(r => ({ time: r.date as Time, value: r.nav })))
 		seriesRef.current.push(nav)
@@ -147,7 +171,10 @@ export function StrategyNavChart({ result }: Props) {
 				priceScaleId: 'left',
 				priceFormat: { type: 'custom', formatter: (v: number) => v.toFixed(0), minMove: 0.01 },
 			}, 0)
-			benchmark.setData(rows.map(r => r.benchmark != null ? { time: r.date as Time, value: r.benchmark } : { time: r.date as Time }))
+			benchmark.setData(rows.map(r => r.benchmark != null ? {
+				time: r.date as Time,
+				value: r.benchmark
+			} : { time: r.date as Time }))
 			seriesRef.current.push(benchmark)
 		}
 		chart.applyOptions({ leftPriceScale: { visible: showBenchmark } })
@@ -168,7 +195,10 @@ export function StrategyNavChart({ result }: Props) {
 				// 固定 0-100 满刻度, 不随数据缩放
 				autoscaleInfoProvider: () => ({ priceRange: { minValue: 0, maxValue: 100 } }),
 			}, 0)
-			position.setData(rows.filter(r => r.position != null).map(r => ({ time: r.date as Time, value: r.position! })))
+			position.setData(rows.filter(r => r.position != null).map(r => ({
+				time: r.date as Time,
+				value: r.position!
+			})))
 			position.setSeriesOrder(0)
 			seriesRef.current.push(position)
 			chart.priceScale('position').applyOptions({ scaleMargins: MAIN_PRICE_MARGINS })
@@ -192,14 +222,21 @@ export function StrategyNavChart({ result }: Props) {
 					},
 				}
 			},
-			topLineColor: 'rgba(240,68,56,0.25)', topFillColor1: 'rgba(240,68,56,0.02)', topFillColor2: 'rgba(240,68,56,0.02)',
-			bottomLineColor: DRAWDOWN_COLOR, bottomFillColor1: 'rgba(240,68,56,0.05)', bottomFillColor2: 'rgba(240,68,56,0.24)',
+			topLineColor: 'rgba(240,68,56,0.25)',
+			topFillColor1: 'rgba(240,68,56,0.02)',
+			topFillColor2: 'rgba(240,68,56,0.02)',
+			bottomLineColor: DRAWDOWN_COLOR,
+			bottomFillColor1: 'rgba(240,68,56,0.05)',
+			bottomFillColor2: 'rgba(240,68,56,0.24)',
 			lineWidth: 1,
 			priceFormat: { type: 'custom', formatter: (v: number) => `${v.toFixed(1)}%`, minMove: 0.01 },
 		}, 1)
 		drawdown.setData(rows.filter(r => r.drawdown != null).map(r => ({ time: r.date as Time, value: r.drawdown! })))
 		seriesRef.current.push(drawdown)
-		chart.priceScale('right', 1).applyOptions({ entireTextOnly: true, scaleMargins: { top: 0, bottom: MAIN_PRICE_MARGINS.bottom } })
+		chart.priceScale('right', 1).applyOptions({
+			entireTextOnly: true,
+			scaleMargins: { top: 0, bottom: MAIN_PRICE_MARGINS.bottom }
+		})
 
 		// 窗格高度配比: 主图为主, 回撤为辅
 		const panes = chart.panes()
@@ -212,6 +249,7 @@ export function StrategyNavChart({ result }: Props) {
 	}, [rows, showPosition, showBenchmark, result.run_id])
 
 	const hoverRow = hover != null && rows[hover] ? rows[hover] : null
+	const isUnitNav = result.stats?.mode === 'full'
 
 	if (rows.length === 0) {
 		return <div className="flex h-[340px] items-center justify-center text-xs text-muted">净值数据不足，无法绘制曲线</div>
@@ -246,9 +284,13 @@ export function StrategyNavChart({ result }: Props) {
 				<span className="ml-auto flex items-center gap-3 font-mono text-[10px] text-muted">
 					{hoverRow ? <>
 						<span>{hoverRow.date}</span>
-						<span className="text-[#3b82f6]">{moneyFmt.format(hoverRow.nav)}</span>
-						{showBenchmark && hoverRow.benchmark != null && <span className="text-[#94a3b8]">{hoverRow.benchmark.toFixed(2)}点</span>}
-						{showPosition && hoverRow.position != null && <span className="text-[#f59e0b]">{hoverRow.position.toFixed(0)}%</span>}
+						<span className="text-[#3b82f6]">
+							{isUnitNav ? hoverRow.nav.toFixed(3) : moneyFmt.format(hoverRow.nav)}
+						</span>
+						{showBenchmark && hoverRow.benchmark != null &&
+							<span className="text-[#94a3b8]">{hoverRow.benchmark.toFixed(2)}点</span>}
+						{showPosition && hoverRow.position != null &&
+							<span className="text-[#f59e0b]">{hoverRow.position.toFixed(0)}%</span>}
 						{hoverRow.drawdown != null && <span className="text-[#f04438]">{hoverRow.drawdown.toFixed(1)}%</span>}
 					</> : <span>滚轮缩放 · 拖动平移 · 悬停读数</span>}
 				</span>

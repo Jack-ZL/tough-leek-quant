@@ -60,6 +60,7 @@ interface Props {
 	paneTitles?: string[]
 	paneReadouts?: AnnotationData['readouts'][]
 	linkedPrice?: number | null
+	focusTime?: Time
 	onHover?: (time: string | null) => void
 	/** 十字线价格与像素比例(仅主价格 pane)，供价位命中判断使用 */
 	onCrosshairMove?: (point: { time: string; price: number; pixelsPerPrice: number } | null) => void
@@ -97,6 +98,7 @@ export function FinancialPlot(props: Props) {
 	propsRef.current = props
 	const minBarSpacing = props.intraday || props.minimumInitialBars ? 0.01 : 0.5
 	const scopeRef = useRef<string | null>(null)
+	const focusRef = useRef<string | null>(null)
 	const initialRange = useRef({ pending: false, frame: 0 })
 	const markerRef = useRef<ISeriesMarkersPluginApi<Time> | null>(null)
 	const annotationRef = useRef(new ChartAnnotations())
@@ -157,7 +159,9 @@ export function FinancialPlot(props: Props) {
 				minBarSpacing: propsRef.current.intraday || propsRef.current.minimumInitialBars ? 0.01 : 0.5,
 				tickMarkFormatter: (time: Time, kind: number) => {
 					const key = timeKey(time)
-					return typeof time === 'number' && kind >= 3 ? intradayTimeLabel(time).slice(11) : key.slice(5, 10)
+					return typeof time === 'number' && kind >= 3 ? intradayTimeLabel(time).slice(11)
+						: typeof time === 'number' ? key.slice(5, 16)
+							: key.slice(5, 10)
 				}
 			},
 			localization: {
@@ -197,13 +201,41 @@ export function FinancialPlot(props: Props) {
 		const select = (event: MouseEventParams<Time>) => {
 			if (event.paneIndex === 0 && event.time != null) propsRef.current.onSelect?.(timeKey(event.time))
 		}
-		const doubleClick = (event: MouseEventParams<Time>) => {
-			if (event.paneIndex !== 0 || !event.point || event.point.x > chart.timeScale().width()) return
+		let lastDoubleClickAt = -Infinity
+		const triggerPriceDoubleClick = (y: number) => {
+			if (!propsRef.current.onPriceDoubleClick) return
+			const now = performance.now()
+			if (now - lastDoubleClickAt < 250) return
 			const primarySpec = propsRef.current.series.find(s => s.pane === 0 && s.visible !== false && s.priceScaleId !== 'left')
 			const primary = primarySpec && seriesRef.current.get(primarySpec.id)
-			const price = primary?.api.coordinateToPrice(event.point.y)
+			const price = primary?.api.coordinateToPrice(y)
 			const current = propsRef.current.currentPrice
-			if (price != null && Number.isFinite(price) && price > 0 && current != null && current > 0) propsRef.current.onPriceDoubleClick?.(price, current)
+			if (price != null && Number.isFinite(price) && price > 0 && current != null && current > 0) {
+				lastDoubleClickAt = now
+				propsRef.current.onPriceDoubleClick(price, current)
+			}
+		}
+		const doubleClick = (event: MouseEventParams<Time>) => {
+			if (event.paneIndex !== 0 || !event.point || event.point.x > chart.timeScale().width()) return
+			triggerPriceDoubleClick(event.point.y)
+		}
+		// TradingView lightweight-charts 桌面端按 mousedown/mouseup 间隔与 <5px 位移手算双击，
+		// 触控板或轻微移动鼠标时易吞掉事件；监听容器原生 dblclick 并严格限定在 Pane 0 主图区兜底。
+		const containerEl = host.current
+		const nativeDoubleClick = (event: MouseEvent) => {
+			if (event.button !== 0 || !propsRef.current.onPriceDoubleClick) return
+			const primarySpec = propsRef.current.series.find(s => s.pane === 0 && s.visible !== false && s.priceScaleId !== 'left')
+			const primary = primarySpec && seriesRef.current.get(primarySpec.id)
+			if (!primary) return
+			const rect = containerEl.getBoundingClientRect()
+			const plotWidth = chart.timeScale().width()
+			const paneHeight = primary.api.getPane().getHeight()
+			if (rect.width <= 0 || rect.height <= 0 || plotWidth <= 0 || paneHeight <= 0) return
+			const leftWidth = typeof chart.priceScale === 'function' ? (chart.priceScale('left', 0)?.width?.() ?? 0) : 0
+			const localX = event.clientX - rect.left - leftWidth
+			const localY = event.clientY - rect.top
+			if (localX < 0 || localX > plotWidth || localY < 0 || localY > paneHeight) return
+			triggerPriceDoubleClick(localY)
 		}
 		const zoom = () => {
 			const range = chart.timeScale().getVisibleLogicalRange()
@@ -223,6 +255,7 @@ export function FinancialPlot(props: Props) {
 		chart.subscribeCrosshairMove(hover);
 		chart.subscribeClick(select);
 		chart.subscribeDblClick(doubleClick)
+		containerEl.addEventListener('dblclick', nativeDoubleClick)
 		chart.timeScale().subscribeVisibleLogicalRangeChange(zoom)
 		chart.timeScale().subscribeSizeChange(resize)
 		return () => {
@@ -230,6 +263,7 @@ export function FinancialPlot(props: Props) {
 			cancelAnimationFrame(resizeFrame)
 			cancelAnimationFrame(initialRange.current.frame)
 			initialRange.current.pending = false
+			containerEl.removeEventListener('dblclick', nativeDoubleClick)
 			chart.unsubscribeCrosshairMove(hover);
 			chart.unsubscribeClick(select);
 			chart.unsubscribeDblClick(doubleClick)
@@ -274,8 +308,11 @@ export function FinancialPlot(props: Props) {
 			},
 			timeScale: {
 				visible: !props.mainTimeAxis,
-				timeVisible: intraday, fixRightEdge: !intraday && !props.rightOffsetPixels, rightOffset: 0,
-				minBarSpacing, lockVisibleTimeRangeOnResize: props.visibleBars !== undefined
+				timeVisible: intraday || props.series.some(s => typeof s.data[0]?.time === 'number'),
+				fixRightEdge: !intraday && !props.rightOffsetPixels,
+				rightOffset: 0,
+				minBarSpacing,
+				lockVisibleTimeRangeOnResize: props.visibleBars !== undefined
 			},
 		})
 	}, [props.intraday, props.visibleBars, props.lockPaneHeights, props.mainTimeAxis, minBarSpacing])
@@ -431,7 +468,11 @@ export function FinancialPlot(props: Props) {
 			if (paneAnnotations.current.get(pane)?.api !== api) {
 				const annotation = new ChartAnnotations();
 				api.attachPrimitive(annotation)
-				paneAnnotations.current.set(pane, { api, annotation, volume: spec.id === 'volume' || spec.type === 'Volume' })
+				paneAnnotations.current.set(pane, {
+					api,
+					annotation,
+					volume: spec.id === 'volume' || spec.type === 'Volume'
+				})
 			}
 		}
 		// 原先最底部的 28px 横轴挪到主图下面，含上方 1px 分隔线；主副图高度保持不变。
@@ -460,7 +501,9 @@ export function FinancialPlot(props: Props) {
 					const initial = initialRange.current
 					initial.pending = true
 					cancelAnimationFrame(initial.frame)
-					initial.frame = requestAnimationFrame(() => { initial.pending = false })
+					initial.frame = requestAnimationFrame(() => {
+						initial.pending = false
+					})
 				}
 			}
 		} else if (view) chart.timeScale().setVisibleLogicalRange(view)
@@ -469,8 +512,28 @@ export function FinancialPlot(props: Props) {
 	}, [props.scope, props.series, props.paneHeights, props.intraday, props.visibleBars, props.minimumInitialBars, props.pricePrecision, props.mainTimeAxis, props.paneLabels])
 
 	useEffect(() => {
+		const scale = chartRef.current?.timeScale()
+		if (!scale || props.focusTime == null) {
+			focusRef.current = null
+			return
+		}
+		const key = `${props.scope}:${timeKey(props.focusTime)}`
+		if (focusRef.current === key) return
+		const index = scale.timeToIndex(props.focusTime, false)
+		const range = scale.getVisibleLogicalRange()
+		if (index == null || !range) return
+		focusRef.current = key
+		if (range.from <= index && index <= range.to) return
+		const width = Math.max(1, range.to - range.from)
+		const last = Math.max(0, ...props.series.map(series => series.data.length - 1))
+		const from = Math.max(0, Math.min(index - width / 2, last - width))
+		scale.setVisibleLogicalRange({ from, to: Math.min(last, from + width) })
+	}, [props.focusTime, props.scope, props.series])
+
+	useEffect(() => {
 		if (props.mainTimeAxis) {
-			timeAxis.current.update(props.series.flatMap(series => series.data.map(row => row.time)), !!props.intraday, ct)
+			const minuteTimes = props.series.some(s => typeof s.data[0]?.time === 'number')
+			timeAxis.current.update(props.series.flatMap(series => series.data.map(row => row.time)), !!props.intraday || minuteTimes, ct)
 		}
 	}, [props.mainTimeAxis, props.series, props.intraday, ct])
 
@@ -501,5 +564,8 @@ export function FinancialPlot(props: Props) {
 		markerRef.current?.setMarkers(markersForView(props.markers, compactRef.current))
 	}, [props.annotations, props.markers, props.volumeLabels, props.paneLabels, props.paneDrawings, props.paneTitles, props.paneReadouts, props.linkedPrice, props.series, props.pricePrecision, ct])
 
-	return <div ref={host} role="group" aria-label={props.intraday ? '分时价格与成交量图' : '日 K 与技术指标图'} data-chart-engine="lightweight" className="w-full min-w-0" style={{ height: props.height, marginBottom: props.reservedBottomSpace || undefined }} />
+	return <div ref={host} role="group" aria-label={props.intraday ? '分时价格与成交量图' : '日 K 与技术指标图'} data-chart-engine="lightweight" className="w-full min-w-0" style={{
+		height: props.height,
+		marginBottom: props.reservedBottomSpace || undefined
+	}} />
 }

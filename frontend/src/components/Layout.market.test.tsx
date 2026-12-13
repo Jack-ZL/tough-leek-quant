@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 // 侧栏指数条 + 全局市场切换器 (方案 PR3 剩余: 侧栏指数条 market 感知 / 全局市场切换器)
-import { act } from 'react'
+import { act, type ReactNode } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { MemoryRouter } from 'react-router-dom'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
@@ -52,7 +52,11 @@ vi.mock('@/extensions/registry', () => ({
     extensionId: 'official.market-regime',
   }],
 }))
-vi.mock('@/extensions/ExtensionSlot', () => ({ ExtensionSlot: () => null }))
+// 扩展全未注册场景: 真实 ExtensionSlot 无扩展时渲染 fallback (main 把 A 股指数条
+// 收进 layout.market.extra 的 fallback), 故 mock 透传 fallback 而非一律 null。
+vi.mock('@/extensions/ExtensionSlot', () => ({
+  ExtensionSlot: ({ fallback }: { fallback?: ReactNode }) => fallback ?? null,
+}))
 vi.mock('@/components/Toast', () => ({ ToastContainer: () => null, toast: vi.fn() }))
 vi.mock('@/components/AlertToast', () => ({ AlertToastContainer: () => null }))
 vi.mock('@/components/financials/AiAnalysisHost', () => ({ AiAnalysisHost: () => null }))

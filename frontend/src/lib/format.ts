@@ -44,6 +44,12 @@ export function priceColorClass(v: number | null | undefined): string {
 	return v > 0 ? 'text-bull' : 'text-bear'
 }
 
+export function priceReadoutColorClass(value: number | null | undefined, prevClose: number | null | undefined): string {
+	if (value == null || !Number.isFinite(value) || prevClose == null || !Number.isFinite(prevClose) || prevClose <= 0) return 'text-secondary'
+	if (value > prevClose) return 'text-red-700 dark:text-bull'
+	return value < prevClose ? 'text-green-700 dark:text-bear' : 'text-secondary'
+}
+
 export function fmtBigNum(v: number | null | undefined): string {
 	if (v == null || !Number.isFinite(v)) return '—'
 	const sign = v < 0 ? '-' : ''
@@ -144,7 +150,7 @@ export function isToday(iso: string): boolean {
 
 export function formatLogTime(iso: string): string {
 	const d = new Date(iso)
-	return d.toLocaleTimeString('zh-CN', {hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false})
+	return d.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false })
 }
 
 /**
@@ -160,7 +166,7 @@ export function formatExtNumber(
 	val: number,
 	opts: { thousandSeparator?: boolean; unitConvert?: 'none' | 'wan' | 'yi' | 'auto'; unitDecimals?: number } = {},
 ): string {
-	const {thousandSeparator, unitConvert = 'none', unitDecimals} = opts
+	const { thousandSeparator, unitConvert = 'none', unitDecimals } = opts
 	if (!Number.isFinite(val)) return '—'
 
 	let n = val

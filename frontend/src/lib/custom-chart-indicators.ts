@@ -149,9 +149,10 @@ export interface IndicatorEvaluation {
 }
 
 export interface IndicatorEvaluationRequest {
-	symbol: string;
-	timeframe: IndicatorView;
-	rows: IndicatorBar[];
+	symbol: string
+	timeframe: IndicatorView
+	period_code?: number
+	rows: IndicatorBar[]
 	definitions: ChartIndicatorDefinition[]
 }
 
@@ -192,7 +193,7 @@ export function indicatorBars(rows: readonly object[], view: IndicatorView): Ind
 	const mapped = new Map<string, IndicatorBar>()
 	for (const input of rows) {
 		const row = input as Record<string, unknown>
-		const raw = view === 'daily' ? row.date : row.datetime
+		const raw = view === 'daily' ? row.date : (row.datetime ?? row.date)
 		if (typeof raw !== 'string') continue
 		const time = view === 'daily' ? raw.slice(0, 10) : `${raw.slice(0, 16).replace('T', ' ')}:00`
 		if (view === 'minute' && !TRADING_TIMES.has(time.slice(11, 16))) continue
@@ -216,12 +217,14 @@ export function indicatorSourceIdentity(source: object): string {
 	return `${identitySession}:${sourceIdentities.get(source)}`
 }
 
-export function indicatorPlotTime(time: string, view: IndicatorView): Time {
+export function indicatorPlotTime(time: string, view: IndicatorView, preserveLunch = false): Time {
 	if (view === 'daily') return time
-	return minuteTime(time.slice(11, 16) === '11:30' ? `${time.slice(0, 10)} 13:00:00` : time)
+	const normalized = time.length === 16 ? `${time}:00` : time
+	if (preserveLunch) return minuteTime(normalized)
+	return minuteTime(normalized.slice(11, 16) === '11:30' ? `${normalized.slice(0, 10)} 13:00:00` : normalized)
 }
 
-export function indicatorPlotSeries(evaluation: IndicatorEvaluation | undefined, view: IndicatorView, firstSubPane = 1): PlotSeries[] {
+export function indicatorPlotSeries(evaluation: IndicatorEvaluation | undefined, view: IndicatorView, firstSubPane = 1, preserveLunch = false): PlotSeries[] {
 	if (!evaluation) return []
 	let nextPane = firstSubPane
 	return evaluation.results.flatMap(indicator => {
@@ -239,17 +242,17 @@ export function indicatorPlotSeries(evaluation: IndicatorEvaluation | undefined,
 					flush();
 					return
 				}
-				const time = indicatorPlotTime(sourceTime, view), day = sourceTime.slice(0, 10)
+				const time = indicatorPlotTime(sourceTime, view, preserveLunch), day = sourceTime.slice(0, 10)
 				// Lunch endpoints may share x. Separate series preserve both original
 				// calculations instead of feeding duplicate times to the chart engine.
-				if (segment.length && (segment.at(-1)!.time >= time || (view === 'minute' && previousDay !== day))) flush()
+				if (segment.length && (segment.at(-1)!.time >= time || (!preserveLunch && view === 'minute' && previousDay !== day))) flush()
 				const color = out.color_mode === 'candle' ? out.colors?.[index] ?? out.color
 					: out.color_mode === 'fixed' ? out.color : value < 0 ? out.down_color ?? '#2D9B65' : out.color
 				segment.push({ time, value, ...(out.style !== 'line' ? { color } : {}) })
 				previousDay = day
 			})
 			flush()
-			if (!segments.length && evaluation.times.length) segments.push([...new Map(evaluation.times.map(time => [indicatorPlotTime(time, view), { time: indicatorPlotTime(time, view) }])).values()])
+			if (!segments.length && evaluation.times.length) segments.push([...new Map(evaluation.times.map(time => [indicatorPlotTime(time, view, preserveLunch), { time: indicatorPlotTime(time, view, preserveLunch) }])).values()])
 			return segments.flatMap((data, index): PlotSeries[] => {
 				const base: PlotSeries = {
 					id: `custom:${indicator.id}:${out.key}:${index}`,
@@ -273,7 +276,7 @@ export function indicatorPlotSeries(evaluation: IndicatorEvaluation | undefined,
 		})
 		const anchors = new Map<Time, { min: number; max: number }>()
 		for (const drawing of indicator.drawings ?? []) if (drawing.kind !== 'fixed_text') for (const point of drawing.points) {
-			const time = indicatorPlotTime(point.time, view)
+			const time = indicatorPlotTime(point.time, view, preserveLunch)
 			const values = [point.value, point.end_value, point.open, point.close].filter((value): value is number => value != null && Number.isFinite(value))
 			if (!values.length) continue
 			const previous = anchors.get(time)
@@ -289,7 +292,7 @@ export function indicatorPlotSeries(evaluation: IndicatorEvaluation | undefined,
 				type: 'Line',
 				pane,
 				lineVisible: false,
-				data: [...new Set(evaluation.times.map(time => indicatorPlotTime(time, view)))].map(time => ({ time }))
+				data: [...new Set(evaluation.times.map(time => indicatorPlotTime(time, view, preserveLunch)))].map(time => ({ time }))
 			})
 		}
 		if (anchors.size) for (const key of ['min', 'max'] as const) plotted.push({
@@ -303,15 +306,15 @@ export function indicatorPlotSeries(evaluation: IndicatorEvaluation | undefined,
 	})
 }
 
-export function indicatorPaneDrawings(evaluation: IndicatorEvaluation | undefined, view: IndicatorView, firstSubPane = 1): PlotDrawing[][] {
+export function indicatorPaneDrawings(evaluation: IndicatorEvaluation | undefined, view: IndicatorView, firstSubPane = 1, preserveLunch = false): PlotDrawing[][] {
 	const panes: PlotDrawing[][] = []
 	let next = firstSubPane
 	for (const indicator of evaluation?.results ?? []) {
 		const pane = indicator.pane === 'main' ? 0 : next++
 		const drawings: PlotDrawing[] = (indicator.drawings ?? []).map(drawing => ({
 			...drawing, points: drawing.points.map((point, index) => ({
-				...point, time: indicatorPlotTime(point.time, view),
-				break_before: point.break_before || (drawing.kind === 'band' && view === 'minute' && index > 0 && point.time.slice(0, 10) !== drawing.points[index - 1].time.slice(0, 10)),
+				...point, time: indicatorPlotTime(point.time, view, preserveLunch),
+				break_before: point.break_before || (!preserveLunch && drawing.kind === 'band' && view === 'minute' && index > 0 && point.time.slice(0, 10) !== drawing.points[index - 1].time.slice(0, 10)),
 			}))
 		}))
 		for (const output of indicator.outputs) if (!output.hidden && !output.nodraw && (output.style === 'line' || output.style === 'line_stick') && (output.line_style === 'crosses' || output.line_style === 'circles' || ((output.line_width ?? 1) > 4 && output.line_style !== 'points'))) {
@@ -327,12 +330,12 @@ export function indicatorPaneDrawings(evaluation: IndicatorEvaluation | undefine
 				points = []
 			}
 			evaluation!.times.forEach((time, index) => {
-				const value = output.values[index], native = indicatorPlotTime(time, view)
+				const value = output.values[index], native = indicatorPlotTime(time, view, preserveLunch)
 				if (value == null || !Number.isFinite(value)) {
 					flush();
 					return
 				}
-				if (points.length && (points.at(-1)!.time >= native || (view === 'minute' && time.slice(0, 10) !== evaluation!.times[index - 1]?.slice(0, 10)))) flush()
+				if (points.length && (points.at(-1)!.time >= native || (!preserveLunch && view === 'minute' && time.slice(0, 10) !== evaluation!.times[index - 1]?.slice(0, 10)))) flush()
 				points.push({ time: native, value })
 			})
 			flush()

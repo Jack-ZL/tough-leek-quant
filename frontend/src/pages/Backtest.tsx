@@ -38,9 +38,10 @@ function SnapshotBacktest({ jobId, nodeId }: { jobId: string; nodeId: string }) 
 			<PageHeader
 				title="快照回测"
 				className="flex-wrap gap-y-2 px-3 lg:px-5"
-				right={<Link to={jobLink} className="inline-flex min-h-9 items-center gap-1.5 rounded-btn border border-border bg-surface px-3 text-sm text-secondary hover:text-accent focus-visible:outline focus-visible:outline-accent">
-					<ArrowLeft aria-hidden="true" className="size-4" />返回数据快照
-				</Link>}
+				right={
+					<Link to={jobLink} className="inline-flex min-h-9 items-center gap-1.5 rounded-btn border border-border bg-surface px-3 text-sm text-secondary hover:text-accent focus-visible:outline focus-visible:outline-accent">
+						<ArrowLeft aria-hidden="true" className="size-4" />返回数据快照
+					</Link>}
 			/>
 			<main className="min-h-0 flex-1 p-3 lg:p-4">
 				{snapshot.isFetching && !data ? (
@@ -153,9 +154,9 @@ export function Backtest() {
 				)}
 			/>
 
-			<main className="min-h-0 flex-1 px-3 pb-3 pt-3 lg:px-4 lg:pb-4">
-				<p role="note" aria-label="回测说明" className="mb-3 flex items-start gap-2 rounded-btn border border-border/60 bg-surface px-3 py-2 text-xs leading-5 text-secondary">
-					<Info aria-hidden="true" className="mt-0.5 h-4 w-4 shrink-0 text-muted" />
+			<main className="min-h-0 flex-1 px-3 pb-3 pt-2.5 lg:px-4 lg:pb-4">
+				<p role="note" aria-label="回测说明" className="mb-2.5 flex items-center gap-2 rounded-btn border border-border/50 bg-surface/60 px-3 py-1.5 text-[11px] leading-4 text-secondary">
+					<Info aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-muted" />
 					<span>
 						回测曲线与收益指标基于历史数据和模拟假设，
 						<strong className="font-medium text-foreground">不代表未来实际收益</strong>，不构成投资建议。

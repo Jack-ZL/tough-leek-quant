@@ -17,8 +17,10 @@ from __future__ import annotations
 from collections.abc import Iterable
 from contextlib import contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Literal
+
+from tivelo_backtest.research.catalog import FactorSpec as _CatalogFactorSpec
 
 Kind = Literal["base", "virtual", "composite", "custom"]
 Direction = Literal["high", "low", "none"]
@@ -32,49 +34,16 @@ RAW_CLOSE_FACTORS = frozenset({"pb_latest", "vwap_bias", "log_float_mv"})
 
 
 @dataclass(frozen=True)
-class FactorSpec:
-    id: str
-    label: str
-    group: str
-    formula_text: str
-    kind: Kind = "base"
-    version: int = 1
-    # base: 空集合 = 已物化列自身; virtual: 展开到 enriched base 列
-    dependencies: frozenset[str] = field(default_factory=frozenset)
-    direction: Direction = "none"  # P1 不预填: 方向以最近检验 IC 符号为准 (见平台方案 §3.6)
-    unit: Unit = "none"
-    warmup_bars: int = 1
-    pit: bool = False
-    pit_source: PitSource = "none"
-    asset_types: frozenset[str] = _ALL_ASSETS
-    incremental_safe: bool = True
-    scale_free: bool = True
-    null_policy: Literal["keep", "drop_row"] = "keep"
-    stability: Stability = "stable"
-    tags: tuple[str, ...] = ()
-    # 公式语言: "dsl" (受限公式) | "tdx" (通达信, 翻译成 DSL 后编译) | "python" (T2 表达式级 Python, P3)
-    # 三档编译产物同形, 消费方无需区分; 详见 docs/factor-system-design.md §3.6
-    lang: str = "dsl"
-    # composite 专用: ((成员 id, 权重), ...); 其余类型为空
-    components: tuple[tuple[str, float], ...] = ()
-    # 保留中间引用; 子因子编辑后, 计算计划需要追踪其当前依赖。
-    # 每个直接输入及沿公式路径额外需要的历史根数。展开后的 dependencies 仅是注册时的快照。
-    input_windows: tuple[tuple[str, int], ...] = ()
-    declared_warmup: int = 1
+class FactorSpec(_CatalogFactorSpec):
+    """共享目录 FactorSpec 的本地扩展 (融合: 目录单一权威来源 + dev 生命周期/tdx)。
+
+    继承 tivelo 目录的全部元数据字段与 inputs/column_view, 额外携带:
+      - status: 生命周期状态, 仅 custom 因子有意义 (builtin 恒 None); ml retired 据此停推理。
+      - lang: 共享目录注释为 dsl|python; dev 额外支持 "tdx" (通达信翻译成 DSL 后编译),
+        三档编译产物同形, 消费方无需区分 (docs/factor-system-design.md §3.6)。
+    """
     # 生命周期状态 (仅 custom 因子有意义; builtin 恒 None)。ml retired 据此停推理。
     status: str | None = None
-
-    @property
-    def inputs(self) -> frozenset[str]:
-        if self.input_windows:
-            return frozenset(name for name, _ in self.input_windows)
-        if self.components:
-            return frozenset(name for name, _ in self.components)
-        return self.dependencies
-
-    def column_view(self) -> dict:
-        """历史 FACTOR_COLUMNS 条目视图 (键与顺序兼容)。"""
-        return {"id": self.id, "label": self.label, "group": self.group, "desc": self.formula_text}
 
 
 def _base(fid: str, label: str, group: str, desc: str, **overrides) -> FactorSpec:
@@ -395,7 +364,7 @@ def _ensure_ext_factors() -> None:
         from app.factors.ext_factors import ensure_synced
 
         ensure_synced()
-    except Exception:  # noqa: BLE001 — 可选扩展同步失败记录 debug, 不影响注册表读取
+    except Exception:  # noqa: BLE001 — 扩展因子不可用时仍加载内置因子
         import logging
 
         logging.getLogger(__name__).debug("ext factor sync skipped", exc_info=True)

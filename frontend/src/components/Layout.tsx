@@ -723,6 +723,15 @@ export function Layout() {
 		// queryKey, 而 key 里现在含 market ⇒ 切市场那一帧会把 A 股行情当港股渲染。
 		// 同一 key 的后台刷新本来就保留旧 data, 去掉它只影响切换瞬间(短暂空条)。
 	})
+	const hasMinuteCap = Boolean(matrix?.capabilities?.find(c => c.id === 'minute')?.usable)
+	const sidebarIndexItems = useMemo(() => {
+		const bySymbol = new Map((sidebarIndexQuotes?.rows ?? []).map(q => [q.symbol, q]))
+		return sidebarIndexes.map(item => ({
+			symbol: item.symbol,
+			name: item.name,
+			quote: bySymbol.get(item.symbol) ?? null,
+		}))
+	}, [sidebarIndexes, sidebarIndexQuotes?.rows])
 
 	// SSE: 行情更新时自动刷新相关 queries + 告警通知
 	useQuoteStream(realtimeEnabled, prefs?.sse_refresh_pages)
@@ -1194,7 +1203,23 @@ export function Layout() {
 									</div>
 								)}
 							{!isWatchlistMode && (!realtimeUnavailable || !!realtimeProviderName) && (
-								<SidebarIndexQuotes rows={sidebarIndexQuotes?.rows} items={sidebarIndexes} market={market} />
+								market === DEFAULT_MARKET ? (
+									<ExtensionSlot
+										name="layout.market.extra"
+										context={{
+											indexes: sidebarIndexItems,
+											quoteMode,
+											realtimeEnabled,
+											isTrading,
+											hasMinuteCap,
+										}}
+										fallback={<SidebarIndexQuotes rows={sidebarIndexQuotes?.rows} items={sidebarIndexes} market={market} />}
+										compact
+									/>
+								) : (
+									// HK: 插槽内扩展的分时取数走 A 股接口, 非默认市场退回 market 感知指数条。
+									<SidebarIndexQuotes rows={sidebarIndexQuotes?.rows} items={sidebarIndexes} market={market} />
+								)
 							)}
 						</section>
 					)}

@@ -16,6 +16,7 @@
 from __future__ import annotations
 
 import json
+import threading
 from datetime import date
 from pathlib import Path
 from types import SimpleNamespace
@@ -456,10 +457,13 @@ def test_status_is_pure_function_of_data_dir(tmp_path):
 class _RepoStub:
     def __init__(self, data_dir: Path) -> None:
         self.store = SimpleNamespace(data_dir=data_dir)
+        # main 的 _clear_data_impl 在写锁内失效实时分钟缓存; 真实 repo 两者皆有。
+        self._write_lock = threading.Lock()
 
     def clear_cache(self) -> None: ...
     def refresh_cache(self) -> None: ...
     def rebuild_views(self) -> None: ...
+    def invalidate_live_minute_cache(self) -> None: ...
 
 
 def _stub_clear_side_effects(monkeypatch: pytest.MonkeyPatch) -> None:

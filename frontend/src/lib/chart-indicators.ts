@@ -1,5 +1,6 @@
 import type { OHLC, VolumeCompareConfig } from './chart-types'
 import type { IndicatorResult, VolumeCompareSettings } from './custom-chart-indicators'
+import { chartBarTime } from './lightweight-model'
 
 export const DEFAULT_VOLUME_COMPARE: VolumeCompareConfig = { enabled: true, days: 1 }
 
@@ -44,7 +45,13 @@ export function volumeRatioAt(data: OHLC[], index: number, days: number): number
 	return current / average
 }
 
-export function volumeRatioLabels(rows: OHLC[], times: string[], indicator: IndicatorResult, settings: VolumeCompareSettings) {
+export function volumeRatioLabels(
+	rows: OHLC[],
+	times: string[],
+	indicator: IndicatorResult,
+	settings: VolumeCompareSettings,
+	timeMode: 'daily' | 'minute' = 'daily',
+) {
 	const output = indicator.outputs.find(out => out.style === 'volume' && !out.hidden)
 	if (!settings.show_labels || !output) return []
 	const indices = new Map(times.map((time, index) => [time, index]))
@@ -52,7 +59,7 @@ export function volumeRatioLabels(rows: OHLC[], times: string[], indicator: Indi
 		const ratio = volumeRatioAt(rows, index, settings.days), source = indices.get(row.date)
 		const value = source == null ? null : output.values[source]
 		return ratio == null || value == null || !Number.isFinite(value) ? [] : [{
-			time: row.date,
+			time: chartBarTime(row.date, timeMode),
 			value,
 			text: `${ratio.toFixed(1)}x`
 		}]
