@@ -1,12 +1,12 @@
 # TSP 文档导航
 
-本页对应 `v0.5.1`，收录这一版本的使用与扩展说明。桌面安装包见 [GitHub Releases](https://github.com/shy3130/tick-stock-panel/releases)。
+本页对应 `v0.5.2`，收录这一版本的使用与扩展说明。桌面安装包见 [GitHub Releases](https://github.com/shy3130/tick-stock-panel/releases)。
 
 ## 使用工作台
 
 | 要完成的任务 | 文档 |
 | :--- | :--- |
-| 首次部署、升级、保留原数据 | [0.5.1 版本说明](./release-v0.5.1.md) · [部署指南](./deployment.md) · [访问密码](./deploy-password.md) · [环境和数据配置](./configuration.md) |
+| 首次部署、升级、保留原数据 | [0.5.2 版本说明](./release-v0.5.2.md) · [部署指南](./deployment.md) · [访问密码](./deploy-password.md) · [环境和数据配置](./configuration.md) |
 | 使用自选、看板、监控、模拟盘等页面 | [操作说明书](../操作说明书.md) · [功能手册](./features.md) · [自定义列规则](./features.md#自定义列显示规则与合成列) · [截图索引](../screenshots/README.md) |
 | 在个股详情配置字段、日 K 显示范围和指标 | [个股详情与自定义图表指标](./custom-chart-indicators.md) |
 | 自建策略、因子、信号或导入资源 | [策略指南](./strategy.md) · [导入与备份](./extension-packages.md) |
@@ -21,6 +21,7 @@
 | 连接外部 AI 客户端、脚本或工具 | [MCP 客户端配置](../mcp-server/README.md) · [Open API 可运行示例](../examples/open-api/README.md) |
 | 让 AI 生成和迭代策略 | [策略写法](./strategy.md) · [迭代、台账与验证](./strategy-iteration.md) |
 | 让 AI 改源码、接入插槽或注册后端能力 | [AI 开发入口](../AGENTS.md) · [二次开发与任务模板](./secondary-development.md) · [贡献指南](../CONTRIBUTING.md) |
+| 评估依赖更新、Python 新版本和回测结果变化 | [依赖升级与回测验收](./dependency-upgrades.md) |
 
 ## 扩展契约与示例
 

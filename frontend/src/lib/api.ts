@@ -6,6 +6,7 @@
 import { toast } from '@/components/Toast'
 import { type Market } from './market'
 import type { NavLayout } from './navLayout'
+import type { ScreenerColumnProfiles } from './screenerColumnProfiles'
 import type { StockInfoBarLayout } from './stock-info-fields'
 import type {
 	ChartIndicatorDefinition,
@@ -1183,6 +1184,8 @@ export interface MinuteKlineRow {
 	close: number
 	volume: number
 	amount: number | null
+	/** 历史成交均价转为分钟价格的比例。省略表示同口径，null 表示无法确认。 */
+	vwap_factor?: number | null
 }
 
 export interface MinuteKlineSession {
@@ -2071,6 +2074,22 @@ export interface StrategyDetail {
 	research_only?: boolean
 	library?: StrategyLibraryInfo | null
 	execution_backend: 'polars_expr' | 'matrix_native' | 'python_history_legacy' | 'composite' | 'minute_filter'
+	entry_execution?: 'post_auction'
+	minute_entry?: 'next_minute_limit'
+	minute_exit?: string
+	minute_display?: {
+		entry_label?: string
+		entry_hint?: string
+		exit_label?: string
+		exit_hint?: string
+		summary?: string
+		timing_note?: string
+		signals?: Record<string, string>
+		options?: { days: number; label: string; hint?: string; rule?: string }[]
+		preset?: { capital: number; positions: number; exposure: number; label: string }
+	}
+	minute_position_limit?: number
+	exit_on_entry_seal?: boolean
 	asset_types: string[]
 	timeframes: string[]
 	version: string
@@ -4250,6 +4269,7 @@ export interface ApiTokenRecord {
 	id: string
 	name: string
 	scopes: string[]
+	local_mcp?: boolean
 	created_at: string
 	last_used_at?: string | null
 	revoked: boolean
@@ -5168,10 +5188,10 @@ export const api = {
 		request<{ tokens: ApiTokenRecord[] }>('/api/settings/api-tokens'),
 
 	/** 创建 Token — 明文只在本次响应出现一次 */
-	apiTokenCreate: (name: string, scopes: string[]) =>
+	apiTokenCreate: (name: string, scopes: string[], local_mcp = false) =>
 		request<{ token: ApiTokenRecord; plaintext: string }>('/api/settings/api-tokens', {
 			method: 'POST',
-			body: JSON.stringify({ name, scopes }),
+			body: JSON.stringify({ name, scopes, local_mcp }),
 		}),
 
 	apiTokenRevoke: (id: string) =>
@@ -5376,8 +5396,7 @@ export const api = {
 			{ method: 'DELETE' },
 		),
 	savePluginKey: (plugin: string, apiKey: string) => {
-		// 先探后存: 后端用候选 Key 实探一次。HTTP 型源秒级; 子进程实探型源(如 TdxQuant
-		// 冷启动 DLL + 预热 + 实探)实测 ~35s, 超时给到 75s 兼顾最坏情况, 报错可读。
+		// 后端保存前会用候选 Key 验证连接，为插件的网络请求预留时间。
 		return request<PluginKeyResult>('/api/settings/plugin-key', {
 			method: 'POST',
 			body: JSON.stringify({ plugin, api_key: apiKey }),
@@ -6069,6 +6088,12 @@ export const api = {
 		}),
 
 	// 策略结果列表列配置
+	screenerColumnProfiles: () =>
+		request<ScreenerColumnProfiles>('/api/settings/preferences/screener-column-profiles', { quiet: true }),
+	updateScreenerColumnProfiles: (data: ScreenerColumnProfiles) =>
+		request<{ revision: string }>('/api/settings/preferences/screener-column-profiles', {
+			method: 'PUT', body: JSON.stringify(data), quiet: true,
+		}),
 	screenerResultColumns: () =>
 		request<{ columns: any[] | null }>('/api/settings/preferences/screener-result-columns'),
 	updateScreenerResultColumns: (columns: any[]) =>
@@ -6404,6 +6429,10 @@ export const api = {
 		)
 		return { presets: data.strategies, load_errors: data.load_errors, legacy_migration: data.legacy_migration }
 	},
+	screenerResultExt: (symbols: string[], asOf: string, extColumns: string) =>
+		request<{ values: Record<string, Record<string, unknown>> }>('/api/screener/result-ext', {
+			method: 'POST', body: JSON.stringify({ symbols, as_of: asOf, ext_columns: extColumns }), quiet: true,
+		}),
 	screenerRunPreset: (strategy_id: string, pool?: string[], asOf?: string, extColumns?: string, assetType: 'stock' | 'etf' = 'stock', timeframe: '1d' | '1m' = '1d', ensure = false) =>
 		request<ScreenerResult>('/api/screener/run_preset', {
 			method: 'POST',
