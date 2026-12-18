@@ -23,6 +23,7 @@ export interface LightweightIntradayProps {
 	toolbarStart?: ReactNode
 	chartNotice?: ReactNode
 	indicatorRevision?: string | number
+	indicatorSource?: string
 	customIndicatorValues?: IndicatorEvaluation
 	symbol: string
 	assetType?: 'stock' | 'etf' | 'index'
@@ -267,12 +268,10 @@ export function LightweightIntraday({
 			</div>
 			<div className="mt-1 flex min-h-4 flex-wrap items-center gap-x-4 gap-y-1 text-[10px]">
 				<span className="text-muted">分时价 <span style={{ color: change == null || change === 0 ? C.flat : change > 0 ? C.up : C.down }}>{fmt(shown?.close)}{change != null && ` ${fmtPct(change)}`}</span></span>
-				{showAvgLine && assetType !== 'index' &&
-					<span style={{ color: C.average }}>均价 {fmt(point?.average)}</span>}
+				{showAvgLine && assetType !== 'index' && <span style={{ color: C.average }}>均价 {fmt(point?.average)}</span>}
 				<span className="text-muted">量 <span className="text-secondary">{fmtBigNum(shown?.volume)}</span></span>
 				<span className="text-muted">额 <span className="text-secondary">{fmtBigNum(shown?.amount)}</span></span>
-				{customMain.flat().map((item, index) =>
-					<span key={index} style={{ color: item.color }}>{item.text}</span>)}
+				{customMain.flat().map((item, index) => <span key={index} style={{ color: item.color }}>{item.text}</span>)}
 				{supplied && <span className="ml-auto text-muted">{[...model.points.values()].length} 分钟</span>}
 			</div>
 		</div>

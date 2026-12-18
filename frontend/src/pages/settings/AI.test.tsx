@@ -77,6 +77,24 @@ function bodyOf(init: unknown) {
   return JSON.parse((init as RequestInit).body as string)
 }
 
+it('keeps Custom first and gives each provider a distinct local logo without changing the button name', async () => {
+  vi.stubGlobal('fetch', vi.fn(async () => new Response('{}')))
+  await setup()
+  await openProviderList()
+  const [custom, ...providers] = providerOptions()
+  expect(custom.textContent).toContain('自定义')
+  expect(custom.querySelector('svg[aria-hidden="true"]')).not.toBeNull()
+  const logos = providers.map(button => {
+    const logo = button.querySelector('img')
+    expect(logo?.getAttribute('alt'), button.textContent ?? '').toBe('')
+    expect(logo?.getAttribute('src')).toMatch(/^(?:\/(?!\/)|data:image\/)/)
+    return logo?.src
+  })
+  expect(providers).toHaveLength(9)
+  expect(new Set(logos).size).toBe(providers.length)
+  expect(providerOptions().find(option => option.getAttribute('aria-selected') === 'true')?.textContent).toContain('Codex CLI')
+})
+
 it('both test buttons show the complete routing error and clear it after a successful retry', async () => {
   // dev 侧面板挂载时还会拉档案/密钥健康等接口 — 按 URL 路由, 只给 ai/test 排队列响应
   const testResponses = [
@@ -134,10 +152,13 @@ it('edits a saved OpenAI configuration under Custom without an OpenAI preset car
   await openProviderList()
   const options = providerOptions()
   expect(options.some(option => option.textContent?.startsWith('OpenAI'))).toBe(false)
-  const [custom, modelflare] = options
+  const [custom, modelGo] = options
   expect(custom.textContent).toContain('自定义')
   expect(custom.getAttribute('aria-selected')).toBe('true')
-  await act(async () => modelflare.click())
+  await act(async () => modelGo.click())
+  await click('测试连接')
+  await click('保存配置')
+  expect(aiCalls(fetcher)).toHaveLength(0)
   // 选中即收起下拉, 选项节点随之卸载 ⇒ 换回「自定义」要重新展开并重新取引用。
   await openProviderList()
   await act(async () => providerOptions()[0].click())
@@ -154,7 +175,91 @@ it('edits a saved OpenAI configuration under Custom without an OpenAI preset car
   expect(bodyOf(init)).not.toHaveProperty('api_key')
 })
 
-it('places Modelflare after Custom and tests its Chat Completions preset with its own key', async () => {
+it('lists ModelGo immediately after Custom and ignores backend defaults when unconfigured', async () => {
+  mocks.settings.data = {
+    ai_configured: false, has_ai_key: false, ai_provider: 'openai_compat',
+    ai_base_url: 'https://api.deepseek.com', ai_model: 'deepseek-v4-pro',
+  }
+  const fetcher = vi.fn(async () => new Response(JSON.stringify({ ok: true, model: 'deepseek-flash' })))
+  vi.stubGlobal('fetch', fetcher)
+  await setup()
+
+  await openProviderList()
+  const [custom, modelGo] = providerOptions()
+  expect(custom.textContent).toContain('自定义')
+  expect(custom.getAttribute('aria-selected')).toBe('true')
+  expect(modelGo.textContent).toContain('ModelGo')
+  expect(modelGo.textContent).toContain('优惠')
+  expect(modelGo.getAttribute('aria-selected')).toBe('false')
+  const baseUrl = host.querySelector<HTMLInputElement>('input[placeholder^="https://"]')!
+  const keyInput = host.querySelector<HTMLInputElement>('input[type="password"]')!
+  expect(baseUrl.value).toBe('')
+  expect(host.querySelector<HTMLInputElement>('input[placeholder="gpt-5.6-sol"]')?.value).toBe('')
+  // 下拉外按钮的合成 click 不触发 mousedown 收起逻辑, 选项节点仍在, 可按上游顺序直点。
+  await click('Responses')
+  await act(async () => modelGo.click())
+
+  expect(baseUrl.value).toBe('https://api.modelgo.ai/v1')
+  expect(keyInput.value).toBe('')
+  expect(keyInput.placeholder).toBe('mgk_...')
+  expect(host.textContent).toContain('DeepSeek V4.1 Flash 1214')
+  expect(host.textContent).toContain('5 折')
+  expect(host.textContent).toContain('25 美元')
+  expect(host.querySelector<HTMLAnchorElement>('a')?.href).toBe(
+    'https://modelgo.ai/?utm_source=tick-stock-panel&utm_medium=sponsorship&utm_content=app&campaign_id=tick-stock-panel&ad_group_id=app',
+  )
+  await click('测试连接')
+  expect(aiCalls(fetcher)).toHaveLength(0)
+
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(keyInput, 'test-modelgo-key')
+    keyInput.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+  await click('测试连接')
+  const tested = aiCalls(fetcher)
+  expect(tested).toHaveLength(1)
+  const [url, init] = tested[0]
+  expect(url).toBe('/api/settings/ai/test')
+  expect(bodyOf(init)).toEqual({
+    provider: 'openai_compat', protocol: 'chat_completions', base_url: 'https://api.modelgo.ai/v1',
+    model: 'deepseek-flash', api_key: 'test-modelgo-key',
+  })
+  // modelGo 选中后下拉已收起, 重新展开取回 Modelflare (第 3 个预设)。
+  await openProviderList()
+  await act(async () => providerOptions()[2].click())
+  expect(keyInput.value).toBe('')
+})
+
+it('shows the Custom API form when the backend reports an unconfigured CLI', async () => {
+  mocks.settings.data = { ai_provider: 'codex_cli', ai_configured: false, has_ai_key: false }
+  vi.stubGlobal('fetch', vi.fn(async () => new Response('{}')))
+  await setup()
+  expect(host.querySelector('button[aria-haspopup="listbox"]')?.textContent).toContain('自定义')
+  expect(host.querySelector<HTMLInputElement>('input[placeholder^="https://"]')?.value).toBe('')
+  expect(host.querySelector('input[type="password"]')).not.toBeNull()
+})
+
+it('recognizes saved ModelGo settings and returns to an empty Custom form after clearing', async () => {
+  mocks.settings.data = {
+    ai_provider: 'openai_compat', ai_base_url: 'https://api.modelgo.ai/v1',
+    ai_model: 'saved-model', has_ai_key: true, ai_configured: true,
+  }
+  vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ ok: true }))))
+  await setup()
+  await openProviderList()
+  const [custom, modelGo] = providerOptions()
+  expect(custom.textContent).toContain('自定义')
+  expect(custom.getAttribute('aria-selected')).toBe('false')
+  expect(modelGo.textContent).toContain('ModelGo')
+  expect(modelGo.getAttribute('aria-selected')).toBe('true')
+  expect(host.querySelector<HTMLInputElement>('input[placeholder="gpt-5.6-sol"]')?.value).toBe('saved-model')
+  await click('清空')
+  await click('确认')
+  expect(host.querySelector('button[aria-haspopup="listbox"]')?.textContent).toContain('自定义')
+  expect(host.querySelector<HTMLInputElement>('input[placeholder^="https://"]')?.value).toBe('')
+})
+
+it('keeps Modelflare and RunningHub after ModelGo and tests Modelflare with its own key', async () => {
   mocks.settings.data = {
     ai_provider: 'openai_compat',
     ai_protocol: 'responses',
@@ -168,11 +273,11 @@ it('places Modelflare after Custom and tests its Chat Completions preset with it
   await setup()
 
   await openProviderList()
-  const [custom, modelflare, runningHub] = providerOptions()
-  expect(custom.textContent).toContain('自定义')
+  const [, , modelflare, runningHub] = providerOptions()
   expect(modelflare.textContent).toContain('Modelflare')
   expect(modelflare.textContent).toContain('优惠')
   expect(runningHub.textContent).toContain('RunningHub')
+  expect(runningHub.textContent).toContain('优惠')
   expect(runningHub.getAttribute('aria-selected')).toBe('true')
   await act(async () => modelflare.click())
 
@@ -210,9 +315,9 @@ it('places Modelflare after Custom and tests its Chat Completions preset with it
   })
   expect(host.querySelector('[role=status]')?.textContent).toContain('连通成功')
 
-  // runningHub 节点已随下拉收起卸载, 重新展开后按同一序号 (第 3 个预设) 取回。
+  // runningHub 节点已随下拉收起卸载, 重新展开后按同一序号 (第 4 个预设) 取回。
   await openProviderList()
-  await act(async () => providerOptions()[2].click())
+  await act(async () => providerOptions()[3].click())
   expect(host.querySelector('[aria-label="获取模型列表"]')).not.toBeNull()
   expect(keyInput.value).toBe('')
   expect([...host.querySelectorAll('button')].find(button => button.textContent === '测试连接')?.disabled).toBe(false)
@@ -241,6 +346,7 @@ it('offers the x6.ai preset and keeps an existing Kimi configuration available u
   expect(cards[0].getAttribute('aria-selected')).toBe('true')
   expect(baseUrl.value).toBe('https://api.moonshot.cn/v1')
   expect(x6).toBeDefined()
+  expect(x6?.textContent).toContain('优惠')
   await act(async () => x6!.click())
 
   expect(baseUrl.value).toBe('https://api.x6.ai/v1')

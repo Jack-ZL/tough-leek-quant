@@ -1,4 +1,5 @@
-import type {QueryClient} from '@tanstack/react-query'
+import type { QueryClient } from '@tanstack/react-query'
+import { QK } from './queryKeys'
 
 /** Yield to mounted foreground queries, including charts that mount after daily K arrives. */
 export function scheduleNeighborPrefetch(
@@ -17,10 +18,11 @@ export function scheduleNeighborPrefetch(
 		timer = setTimeout(() => {
 			timer = undefined
 			if (stopped || client.isFetching({
-				predicate: query => query.isActive() && query.queryKey.includes(symbol),
+				predicate: query => query.isActive() && (query.queryKey.includes(symbol) || query.queryKey[0] === QK.chartIndicatorLibrary[0]),
 			})) return
 			running = true
-			void Promise.resolve().then(tasks[next++]).catch(() => {}).finally(() => {
+			void Promise.resolve().then(tasks[next++]).catch(() => {
+			}).finally(() => {
 				running = false
 				schedule()
 			})

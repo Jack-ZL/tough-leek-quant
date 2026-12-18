@@ -1,4 +1,4 @@
-import {compareByDefaultNav, defaultNavIndex} from './navOrder'
+import { compareByDefaultNav, defaultNavIndex } from './navOrder'
 
 export type NavPage = { type: 'page'; id: string }
 export type NavGroup = { type: 'group'; id: string; label: string; children: NavPage[] }
@@ -22,11 +22,11 @@ export function resolveNavLayout(
 					if (seen.has(x.id)) return false
 					seen.add(x.id)
 					return true
-				}).map(x => ({...x}))
-				items.push({...node, children})
+				}).map(x => ({ ...x }))
+				items.push({ ...node, children })
 			} else if (!seen.has(node.id)) {
 				seen.add(node.id)
-				items.push({...node})
+				items.push({ ...node })
 			}
 		}
 	} else {
@@ -34,13 +34,13 @@ export function resolveNavLayout(
 			const id = canonicalNavId(raw)
 			if (seen.has(id)) continue
 			seen.add(id)
-			items.push({type: 'page', id})
+			items.push({ type: 'page', id })
 		}
 	}
 	const missing = entries.filter(x => !seen.has(x.id)).sort((a, b) => compareByDefaultNav(a.id, b.id))
 	for (const entry of missing) {
 		if (seen.has(entry.id)) continue
-		const node: NavPage = {type: 'page', id: entry.id}
+		const node: NavPage = { type: 'page', id: entry.id }
 		// 已分组时只在顶层追加；旧平铺配置沿用默认位置补齐规则。
 		const di = defaultNavIndex(entry.id)
 		let anchor = -1
@@ -53,7 +53,7 @@ export function resolveNavLayout(
 		else items.push(node)
 		seen.add(entry.id)
 	}
-	return {v: 1, items: [{type: 'page', id: '/'}, ...items]}
+	return { v: 1, items: [{ type: 'page', id: '/' }, ...items] }
 }
 
 export function visibleNavLayout(
@@ -68,19 +68,26 @@ export function visibleNavLayout(
 			if (visibleIds.has(node.id)) items.push(node)
 		} else {
 			const children = node.children.filter(x => visibleIds.has(x.id))
-			if (children.length || node.children.length === 0) items.push({...node, children})
+			if (children.length || node.children.length === 0) items.push({ ...node, children })
 		}
 	}
-	return {v: 1, items}
+	return { v: 1, items }
+}
+
+/** 只移除指定页面的布局记录，保留分类（包括空分类）及其他页面顺序。 */
+export function removeNavPages(layout: NavLayout, ids: ReadonlySet<string>): NavLayout {
+	const remove = (id: string) => id !== '/' && ids.has(id)
+	const items = layout.items.flatMap<NavNode>(node => node.type === 'group'
+		? [{ ...node, children: node.children.filter(x => !remove(x.id)) }]
+		: remove(node.id) ? [] : [node])
+	return { ...layout, items }
 }
 
 export function moveNavPage(layout: NavLayout, id: string, groupId: string | null, beforeId?: string): NavLayout {
 	if (id === '/' || !layout.items.some(x => navPageIds(x).includes(id))) return layout
 	if (groupId !== null && !layout.items.some(x => x.type === 'group' && x.id === groupId)) return layout
-	const items = layout.items.flatMap<NavNode>(node => node.type === 'group'
-		? [{...node, children: node.children.filter(x => x.id !== id)}]
-		: node.id === id ? [] : [node])
-	const page: NavPage = {type: 'page', id}
+	const { items } = removeNavPages(layout, new Set([id]))
+	const page: NavPage = { type: 'page', id }
 	if (groupId === null) {
 		const index = beforeId ? items.findIndex(x => x.id === beforeId) : -1
 		items.splice(index > 0 ? index : items.length, 0, page)
@@ -89,7 +96,7 @@ export function moveNavPage(layout: NavLayout, id: string, groupId: string | nul
 		const index = beforeId ? group.children.findIndex(x => x.id === beforeId) : -1
 		group.children.splice(index >= 0 ? index : group.children.length, 0, page)
 	}
-	return {v: 1, items}
+	return { v: 1, items }
 }
 
 export function dissolveNavGroup(layout: NavLayout, id: string): NavLayout {

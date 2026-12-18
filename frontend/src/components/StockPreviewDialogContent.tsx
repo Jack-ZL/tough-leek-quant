@@ -28,6 +28,8 @@ import { storage } from '@/lib/storage'
 import { navItemKey, type NavItem } from '@/lib/listNav'
 import { useListNav } from '@/lib/useListNav'
 import { DEFAULT_INTRADAY_DAYS, cnToday, klineDateRange } from '@/lib/kline'
+import { loadChartIndicatorLibrary } from '@/lib/chart-indicator-library'
+import type { PreviewPrefetch } from '@/lib/stockPreviewPrefetch'
 import { symbolMarket } from '@/lib/marketContent'
 import { klineSource } from '@/lib/kline-market-adapter'
 import {
@@ -332,7 +334,11 @@ export function StockPreviewDialogContent({ symbol, name, strategyDate, onClose,
 		wrapHints: { head: '已到榜首', tail: '已到末尾' },
 	})
 
-	const prefetchSymbols = useMemo(() => nav.neighbors.map(n => n.symbol), [nav.neighbors])
+	const prefetchEnabled = prefs?.stock_preview_prefetch ?? true
+	const prefetchSymbols = useMemo(
+		() => prefs && prefetchEnabled ? [...new Set(nav.neighbors.map(n => n.symbol))] : [],
+		[prefs, prefetchEnabled, nav.neighbors],
+	)
 
 	// ESC 分层关闭：先关最高层子面板，再关详情弹窗本身
 	useEffect(() => {
@@ -432,7 +438,7 @@ export function StockPreviewDialogContent({ symbol, name, strategyDate, onClose,
 	const defaultSideVisible = periodConfig.side_intraday === 'always' || (periodConfig.side_intraday === 'daily_only' && isNativeDaily)
 	const sideId = activeSpec ? resolveSidePanel(sideConfig, activeSpec, sideExtensions.map(item => item.id), minuteUsable) : 'intraday'
 	const sideExtension = sideExtensions.find(item => sideId === `extension:${item.id}`)
-	const sideSpec = sideExtension ? undefined : findPeriodSpec(periodConfig, sideId)
+	const sideSpec = useMemo(() => sideExtension ? undefined : findPeriodSpec(periodConfig, sideId), [sideExtension, periodConfig, sideId])
 	const sideIsIntraday = sideSpec?.family === 'intraday'
 	const sideLabel = sideExtension?.label ?? sideSpec?.label ?? '分时'
 	const visibleSide = isKlineView && fullPanelReady && (sideVisibilityOverride ?? defaultSideVisible)
@@ -448,6 +454,27 @@ export function StockPreviewDialogContent({ symbol, name, strategyDate, onClose,
 	const sharedMinuteDays = visibleSide && activeSpec?.family === 'minute' && sideMinuteDays !== undefined
 		? Math.max(effectiveMinuteKlineDays, sideMinuteDays) : undefined
 	const sideDays = dayOptions.includes(sideIntradayDays) ? sideIntradayDays : 1
+
+	// 只观察图表自己的查询。首次慢加载或用户更改指标方案后，按新方案重新安排预取。
+	const { data: indicatorLibrary } = useQuery({
+		queryKey: QK.chartIndicatorLibrary, queryFn: loadChartIndicatorLibrary,
+		enabled: false, subscribed: prefetchSymbols.length > 0,
+	})
+	const prefetchView = useMemo<PreviewPrefetch>(() => ({
+		today, strategyDate, library: indicatorLibrary?.library,
+		primary: activeSpec && (minuteUsable || !activeSpec.requiresMinuteCap) ? {
+			period: activeSpec, range: dateRange, historyRange: sharedDailyRange,
+			days: isIntradayView ? effectiveIntradayDays : effectiveMinuteKlineDays,
+			queryDays: sharedMinuteDays, indicators: true,
+		} : undefined,
+		side: visibleSide && sideSpec && (minuteUsable || !sideSpec.requiresMinuteCap) ? {
+			period: sideSpec, range: sideDateRange, historyRange: sharedDailyRange,
+			days: sideMinuteDays ?? sideDays, queryDays: sharedMinuteDays,
+			indicators: sideIsIntraday || sideConfig.side_indicator_mode === 'custom',
+		} : undefined,
+	}), [today, strategyDate, indicatorLibrary?.library, activeSpec, minuteUsable, dateRange, sharedDailyRange, isIntradayView,
+		effectiveIntradayDays, effectiveMinuteKlineDays, sharedMinuteDays, visibleSide, sideSpec, sideDateRange,
+		sideMinuteDays, sideDays, sideIsIntraday, sideConfig.side_indicator_mode])
 
 	const pinnedSpecs = useMemo(
 		() => periodConfig.pinned.map(id => findPeriodSpec(periodConfig, id)),
@@ -1254,7 +1281,7 @@ export function StockPreviewDialogContent({ symbol, name, strategyDate, onClose,
 								infoBarOnly
 								strategyDate={strategyDate}
 								prefetchSymbols={prefetchSymbols}
-								intradayDays={effectiveIntradayDays}
+								prefetchView={prefetchView}
 								addedDate={addedDate}
 							/>
 						</div>
@@ -1367,8 +1394,6 @@ export function StockPreviewDialogContent({ symbol, name, strategyDate, onClose,
 									// 双击 K 线建点位提醒属监控能力: 关闭时不传回调, 图表就不会挂这个手势
 									onPriceDoubleClick={capabilities?.monitor === true ? openPriceAlert : undefined}
 									refetchIntervalMs={historical ? undefined : intradayRefetchMs}
-									prefetchSymbols={prefetchSymbols}
-									intradayDays={effectiveIntradayDays}
 									addedDate={addedDate}
 									{...klinePanelExtras}
 								/>
@@ -1451,6 +1476,7 @@ export function StockPreviewDialogContent({ symbol, name, strategyDate, onClose,
 					sideExtensions={sideExtensions}
 					initialTab={settingsDialog.tab ?? 'general'}
 					onCustomizeInfoBar={openInfoBarSettings}
+					prefetchEnabled={prefetchEnabled}
 					onClose={() => setSettingsDialog(null)}
 				/>
 			)}

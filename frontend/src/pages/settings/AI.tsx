@@ -9,6 +9,15 @@ import {
 import { useSettings, usePreferences } from '@/lib/useSharedQueries'
 import { api, type AiKeyHealthEvent, type AiModelCapabilities, type AiProfile, type SettingsState, type SponsorModelItem } from '@/lib/api'
 import { QK } from '@/lib/queryKeys'
+import codexLogo from './ai-logos/codex.svg'
+import deepseekLogo from './ai-logos/deepseek.svg'
+import glmLogo from './ai-logos/glm.png'
+import modelflareLogo from './ai-logos/modelflare.png'
+import modelgoLogo from './ai-logos/modelgo.svg'
+import openDesignLogo from './ai-logos/opendesign.svg'
+import qwenLogo from './ai-logos/qwen.svg'
+import runningHubLogo from './ai-logos/runninghub.png'
+import x6Logo from './ai-logos/x6.png'
 import { AnchorWrap } from '@/lib/useCardFlash'
 import { copyText } from '@/lib/clipboard'
 import {
@@ -142,7 +151,10 @@ type AiPreset = {
 	modelCatalog?: 'runninghub'
 	/** 除 url 精确匹配外的域名特征 (官方备用域/专线入口, 如千问 token-plan 端点) */
 	hostHints?: string[]
-	icon: React.ComponentType<{ className?: string }>
+	logo: string | null
+	logoClassName?: string
+	keyPlaceholder?: string
+	icon: React.ComponentType<{ className?: string; 'aria-hidden'?: boolean | 'true' | 'false' }>
 }
 
 // 预设卡副行: 服务端点一眼可辨 (自定义/本机 CLI 无域名时给语义文案)
@@ -199,23 +211,48 @@ function RunningHubIntro() {
 	)
 }
 
+// 未配置、清空和未匹配的服务都归入自定义，不依赖服务商的展示顺序。
+const CUSTOM_PRESET: AiPreset = {
+	label: '自定义',
+	logo: null,
+	url: '',
+	model: '',
+	website: '',
+	websiteLabel: '',
+	description: '不自动填充任何配置，完全手动填写 API 地址、模型和密钥。',
+	custom: true,
+	icon: SlidersHorizontal
+}
+
 const PRESETS: AiPreset[] = [
-	{
-		label: '自定义',
-		url: '',
-		model: '',
-		website: '',
-		websiteLabel: '',
-		description: '不自动填充任何配置，完全手动填写 API 地址、模型和密钥。',
-		custom: true,
-		icon: SlidersHorizontal
-	},
-	// 🔴 预设顺序是契约: 「自定义」恒在首位, Modelflare 紧随其后, 再到 RunningHub。
-	// 上游把 Modelflare 插到 Custom 之后并移除了 OpenAI 预设, 本仓库只改了渲染形态
+	CUSTOM_PRESET,
+	// 🔴 预设顺序是契约: 「自定义」恒在首位, 赞助商 ModelGo 紧随其后, 再到 Modelflare、RunningHub。
+	// 上游把 ModelGo/Modelflare 插到 Custom 之后并移除了 OpenAI 预设, 本仓库只改了渲染形态
 	// (卡片网格 → 下拉), 没动过顺序, 故按上游的排序落位。回归锁见 AI.test.tsx 的
-	// 「places Modelflare after Custom…」与「…without an OpenAI preset card」。
+	// 「keeps Modelflare and RunningHub after ModelGo…」与「…without an OpenAI preset card」。
+	{
+		label: 'ModelGo',
+		logo: modelgoLogo,
+		keyPlaceholder: 'mgk_...',
+		url: 'https://api.modelgo.ai/v1',
+		model: 'deepseek-flash',
+		protocol: 'chat_completions',
+		website: 'https://modelgo.ai/?utm_source=tick-stock-panel&utm_medium=sponsorship&utm_content=app&campaign_id=tick-stock-panel&ad_group_id=app',
+		websiteLabel: '前往 ModelGo 注册',
+		sponsor: true,
+		description: (
+			<>
+				本项目赞助商 · 一个 ModelGo API Key 可调用 Claude、GPT、Gemini、DeepSeek 等模型，支持逐笔查账、预算和消费上限管理。
+				<span className="mt-1 block">
+					注册后，<strong className="font-medium text-amber-600 dark:text-amber-400">DeepSeek V4.1 Flash 1214 享 5 折</strong>，首次充值最高可获 <strong className="font-medium text-amber-600 dark:text-amber-400">25 美元</strong>奖励。
+				</span>
+			</>
+		),
+		icon: Layers,
+	},
 	{
 		label: 'Modelflare',
+		logo: modelflareLogo,
 		url: 'https://modelflare.dev/v1',
 		model: 'gpt-5.6-sol',
 		protocol: 'chat_completions',
@@ -236,6 +273,7 @@ const PRESETS: AiPreset[] = [
 	},
 	{
 		label: 'RunningHub',
+		logo: runningHubLogo,
 		url: 'https://llm.runninghub.ai/v1',
 		model: 'openai/gpt-6-astra-saver',
 		website: 'https://www.runninghub.ai/zh-cn/call-api/llm/models?source=github&inviteCode=edt5wh7c',
@@ -248,6 +286,7 @@ const PRESETS: AiPreset[] = [
 	},
 	{
 		label: 'x6.ai',
+		logo: x6Logo,
 		url: 'https://api.x6.ai/v1',
 		model: 'openai/gpt-6.2-sol-discount',
 		protocol: 'chat_completions',
@@ -260,6 +299,7 @@ const PRESETS: AiPreset[] = [
 	},
 	{
 		label: 'DeepSeek',
+		logo: deepseekLogo,
 		url: 'https://api.deepseek.com',
 		model: 'deepseek-v4-pro',
 		website: 'https://www.deepseek.com/',
@@ -270,6 +310,7 @@ const PRESETS: AiPreset[] = [
 	},
 	{
 		label: '通义千问',
+		logo: qwenLogo,
 		url: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
 		model: 'qwen-3.6plus',
 		website: 'https://tongyi.aliyun.com/',
@@ -280,6 +321,7 @@ const PRESETS: AiPreset[] = [
 	},
 	{
 		label: '智谱 GLM',
+		logo: glmLogo,
 		url: 'https://open.bigmodel.cn/api/paas/v4',
 		model: 'glm-5.2',
 		website: 'https://open.bigmodel.cn/',
@@ -290,6 +332,8 @@ const PRESETS: AiPreset[] = [
 	},
 	{
 		label: 'OpenDesign Go',
+		logo: openDesignLogo,
+		logoClassName: 'dark:invert',
 		url: 'https://amr-link.open-design.ai/v1',
 		model: 'deepseek-v4.1-flash',
 		protocol: 'chat_completions',
@@ -301,6 +345,7 @@ const PRESETS: AiPreset[] = [
 	},
 	{
 		label: 'Codex CLI',
+		logo: codexLogo,
 		provider: CODEX_PROVIDER,
 		url: '',
 		model: DEFAULT_CODEX_MODEL,
@@ -325,7 +370,7 @@ const findPreset = (provider: string, baseUrl: string, codexCommand: string) => 
 		// 非标准 URL 时退化为原串匹配
 	}
 	return p.hostHints.some(h => host.includes(h))
-}) ?? PRESETS[0]
+}) ?? CUSTOM_PRESET
 
 function apiOrigin(baseUrl = '') {
 	try {
@@ -380,7 +425,7 @@ export function SettingsAIPanel({ highlight }: { highlight?: string } = {}) {
 	const [keyHealth, setKeyHealth] = useState<AiKeyHealthEvent[]>([])
 	const [keyHealthDismissed, setKeyHealthDismissed] = useState(false)
 	const [testResult, setTestResult] = useState<{ ok: boolean; msg: string } | null>(null)
-	const [selectedPresetLabel, setSelectedPresetLabel] = useState(PRESETS[0].label)
+	const [selectedPresetLabel, setSelectedPresetLabel] = useState(CUSTOM_PRESET.label)
 	// ===== 模型档案 (多模型配置库, 可回显/激活/删除) =====
 	const [profiles, setProfiles] = useState<AiProfile[]>([])
 	const [activeProfileId, setActiveProfileId] = useState('')
@@ -400,7 +445,7 @@ export function SettingsAIPanel({ highlight }: { highlight?: string } = {}) {
 	const isOpenAIProvider = provider === OPENAI_PROVIDER
 	const savedCodexProvider = s?.ai_provider === CODEX_PROVIDER
 	const configured = s?.ai_configured ?? (savedCodexProvider ? !!(s?.ai_codex_command ?? CODEX_COMMAND) : s?.has_ai_key)
-	const selectedPreset = PRESETS.find(p => p.label === selectedPresetLabel) ?? PRESETS[0]
+	const selectedPreset = PRESETS.find(p => p.label === selectedPresetLabel) ?? CUSTOM_PRESET
 	const showModelPicker = selectedPreset.modelCatalog === 'runninghub'
 	const SelectedPresetIcon = selectedPreset.icon
 	const savedCodexModel = s?.ai_codex_model ?? (savedCodexProvider ? (s?.ai_model ?? '') : '')
@@ -445,11 +490,11 @@ export function SettingsAIPanel({ highlight }: { highlight?: string } = {}) {
 	const syncFormFromSettings = (st: SettingsState) => {
 		// 未配置过 AI (无 api_key): 字段留空, 默认选中"自定义"预设, 不预填充后端默认值
 		const unconfigured = !st.has_ai_key && !st.ai_configured
-		const savedProvider = st.ai_provider ?? OPENAI_COMPAT_PROVIDER
+		const savedProvider = unconfigured ? EMPTY_CUSTOM_DRAFT.provider : (st.ai_provider ?? OPENAI_COMPAT_PROVIDER)
 		const savedBaseUrl = unconfigured ? '' : (st.ai_base_url ?? '')
 		const savedOpenAIModel = unconfigured ? '' : (st.ai_openai_model ?? (savedProvider !== CODEX_PROVIDER ? st.ai_model : '') ?? '')
 		const savedProtocol = st.ai_protocol ?? 'chat_completions'
-		const savedPreset = unconfigured ? PRESETS[0] : findPreset(savedProvider, savedBaseUrl, st.ai_codex_command ?? CODEX_COMMAND)
+		const savedPreset = unconfigured ? CUSTOM_PRESET : findPreset(savedProvider, savedBaseUrl, st.ai_codex_command ?? CODEX_COMMAND)
 		if (!draftsInitialized.current) {
 			const apiProvider = savedProvider === CODEX_PROVIDER
 				? (savedBaseUrl === 'https://api.openai.com/v1' ? OPENAI_PROVIDER : OPENAI_COMPAT_PROVIDER)
@@ -590,7 +635,7 @@ export function SettingsAIPanel({ highlight }: { highlight?: string } = {}) {
 		setEditingProfileId('')
 		setProfileName('')
 		setProvider(OPENAI_COMPAT_PROVIDER)
-		setSelectedPresetLabel(PRESETS[0].label)
+		setSelectedPresetLabel(CUSTOM_PRESET.label)
 		setProtocol('chat_completions')
 		setBaseUrl('')
 		setModel('')
@@ -755,7 +800,7 @@ export function SettingsAIPanel({ highlight }: { highlight?: string } = {}) {
 			setConfirmClear(false)
 			userEditedRef.current = false
 			setProvider(OPENAI_COMPAT_PROVIDER)
-			setSelectedPresetLabel(PRESETS[0].label)
+			setSelectedPresetLabel(CUSTOM_PRESET.label)
 			setProtocol('chat_completions')
 			setBaseUrl('')
 			setApiKey('')
@@ -1112,7 +1157,9 @@ export function SettingsAIPanel({ highlight }: { highlight?: string } = {}) {
 										<div ref={providerBoxRef} className="relative">
 											<button type="button" onClick={() => setProviderOpen(v => !v)} aria-haspopup="listbox" aria-expanded={providerOpen}
 												className={`${INPUT_CLS} flex items-center gap-2 text-left`}>
-												<SelectedPresetIcon className="h-3.5 w-3.5 shrink-0 text-muted" />
+												{selectedPreset.logo
+													? <img src={selectedPreset.logo} alt="" className={`h-[18px] w-5 shrink-0 object-contain ${selectedPreset.logoClassName ?? ''}`} />
+													: <SelectedPresetIcon aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-muted" />}
 												<span className="min-w-0 flex-1 truncate">{selectedPreset.label}</span>
 												{selectedPreset.sponsor &&
 													<span className="shrink-0 rounded-full bg-amber-400/15 px-1.5 py-px text-[9px] font-semibold leading-none text-amber-600 dark:text-amber-400">优惠</span>}
@@ -1130,7 +1177,9 @@ export function SettingsAIPanel({ highlight }: { highlight?: string } = {}) {
 																	setProviderOpen(false)
 																}}
 																className={`flex w-full items-center gap-2 px-3 py-1.5 text-left transition-colors hover:bg-accent/10 ${active ? 'text-accent' : 'text-secondary'}`}>
-																<Icon className={`h-3.5 w-3.5 shrink-0 ${active ? 'text-accent' : 'text-muted'}`} />
+																{p.logo
+																	? <img src={p.logo} alt="" className={`h-[18px] w-5 shrink-0 object-contain ${p.logoClassName ?? ''}`} />
+																	: <Icon aria-hidden="true" className={`h-3.5 w-3.5 shrink-0 ${active ? 'text-accent' : 'text-muted'}`} />}
 																<span className="min-w-0 flex-1 truncate text-xs font-medium">{p.label}</span>
 																<span className="shrink-0 font-mono text-[10px] text-muted/70">{presetMeta(p)}</span>
 																{p.sponsor &&
@@ -1308,7 +1357,7 @@ export function SettingsAIPanel({ highlight }: { highlight?: string } = {}) {
 
 												<Field label={<>API Key <span className="ml-1 inline-flex items-center gap-1 font-normal tracking-normal text-amber-500 dark:text-amber-400"><AlertCircle className="h-3 w-3 shrink-0" />仅保存在本机项目文件, 不会上传到任何服务器。</span></>} hint={needsNewKey ? '切换 API 主机后，请填写该服务商的 API Key。' : undefined}>
 													<div className="relative">
-														<input type={showKey ? 'text' : 'password'} value={apiKey} onChange={e => setApiKey(e.target.value)} placeholder={canReuseSavedKey ? `${s?.ai_api_key_masked} · 留空不修改` : 'sk-...'} className={`${INPUT_CLS} pr-9`} />
+														<input type={showKey ? 'text' : 'password'} value={apiKey} onChange={e => setApiKey(e.target.value)} placeholder={canReuseSavedKey ? `${s?.ai_api_key_masked} · 留空不修改` : selectedPreset.keyPlaceholder ?? 'sk-...'} className={`${INPUT_CLS} pr-9`} />
 														<button onClick={() => setShowKey(v => !v)} className="absolute right-2 top-1/2 -translate-y-1/2 text-muted/40 hover:text-muted" tabIndex={-1} aria-label={showKey ? '隐藏' : '显示'}>
 															{showKey ? <EyeOff className="h-3.5 w-3.5" /> :
 																<Eye className="h-3.5 w-3.5" />}
