@@ -92,6 +92,9 @@ def test_broken_formatter_keeps_previous_message_and_later_formatters_run() -> N
 def test_feishu_cards_follow_rule_channels_and_preserve_other_webhooks(tmp_path, monkeypatch) -> None:
     from app.services import preferences
 
+    # 测卡片路由而非静默时段, 避免夜间跑测被 allow_push 拦截。
+    monkeypatch.setattr("app.services.notify_policy.allow_push", lambda *a, **k: True)
+
     class FirstFormatter(FeishuCardFormatter):
         def format_card(self, event, context):
             event["strategy_members"].clear()

@@ -4465,6 +4465,8 @@ export interface Preferences {
 	system_notify_enabled: boolean
 	/** 模拟盘成交是否推送到 Webhook (默认 false); 开启只影响模拟盘, 不动策略告警与竞价推送 */
 	paper_webhook_enabled?: boolean
+	/** 模拟盘成交推送渠道 (多选, 支持多个飞书通道 ID) */
+	paper_webhook_channels?: string[]
 	/** 夜间免打扰 (P0-4): 窗口内暂停 webhook/邮件/系统通知; 应用内告警不受影响 */
 	notify_quiet_enabled: boolean
 	/** 免打扰窗口起点 HH:MM (含) */
@@ -4475,6 +4477,8 @@ export interface Preferences {
 	ai_number_gate_enabled: boolean
 	feishu_webhook_url?: string
 	feishu_webhook_secret?: string
+	/** 全部飞书 Webhook 通道列表 (首位 id='feishu' 为默认项, 额外项 id='feishu:<slug>') */
+	feishu_webhooks?: FeishuWebhookItem[]
 	wecom_webhook_url?: string
 	custom_webhook_url?: string
 	custom_webhook_secret_set?: boolean
@@ -4509,6 +4513,13 @@ export interface Preferences {
 	minute_intraday_refresh: boolean
 	minute_intraday_refresh_interval: number
 	monitor_ext_fields: { concept: MonitorExtFieldItem | null; industry: MonitorExtFieldItem | null }
+}
+
+export interface FeishuWebhookItem {
+  id: string
+  name: string
+  url: string
+  secret: string
 }
 
 export interface EmailSmtpConfig {
@@ -5840,11 +5851,11 @@ export const api = {
 			method: 'PUT',
 			body: JSON.stringify(cfg),
 		}),
-	/** 模拟盘成交推送开关 (只停模拟盘, 不动监控规则与竞价推送) */
-	updatePaperWebhook: (enabled: boolean) =>
-		request<{ paper_webhook_enabled: boolean }>('/api/settings/preferences/paper-webhook', {
+	/** 模拟盘成交推送开关与渠道多选 (只影响模拟盘, 不动监控规则与竞价推送) */
+	updatePaperWebhook: (enabled: boolean, channels?: string[]) =>
+		request<{ paper_webhook_enabled: boolean; paper_webhook_channels: string[] }>('/api/settings/preferences/paper-webhook', {
 			method: 'PUT',
-			body: JSON.stringify({ enabled }),
+			body: JSON.stringify(channels === undefined ? { enabled } : { enabled, channels }),
 		}),
 	updateSystemNotify: (enabled: boolean) =>
 		request<{ system_notify_enabled: boolean }>('/api/settings/preferences/system-notify', {
@@ -5872,10 +5883,23 @@ export const api = {
 	updateFeishuWebhook: (url: string, secret: string = '') =>
 		request<{
 			feishu_webhook_url: string;
-			feishu_webhook_secret: string
+			feishu_webhook_secret: string;
+			feishu_webhooks: FeishuWebhookItem[]
 		}>('/api/settings/preferences/feishu-webhook', {
 			method: 'PUT',
 			body: JSON.stringify({ url, secret }),
+		}),
+	updateFeishuWebhooks: (items: FeishuWebhookItem[]) =>
+		request<{
+			feishu_webhooks: FeishuWebhookItem[]
+			feishu_webhook_url: string
+			feishu_webhook_secret: string
+			webhook_default_channels: string[]
+			review_push_channels: string[]
+			paper_webhook_channels: string[]
+		}>('/api/settings/preferences/feishu-webhooks', {
+			method: 'PUT',
+			body: JSON.stringify({ items }),
 		}),
 	updateWecomWebhook: (url: string) =>
 		request<{ wecom_webhook_url: string }>('/api/settings/preferences/wecom-webhook', {
@@ -5906,7 +5930,7 @@ export const api = {
 			method: 'PUT',
 			body: JSON.stringify({ ...config, ...(password !== undefined ? { password } : {}) }),
 		}),
-	sendTestWebhook: (channel: 'feishu' | 'wecom' | 'dingtalk' | 'custom' | 'email') =>
+	sendTestWebhook: (channel: string) =>
 		request<{ ok: boolean; detail: string }>('/api/settings/preferences/webhook-test', {
 			method: 'POST',
 			body: JSON.stringify({ channel }),

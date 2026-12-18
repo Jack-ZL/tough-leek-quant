@@ -72,7 +72,7 @@ def _log_cap_unavailable(cap_id: str, action: str) -> None:
         label = cap_id
     logger.info("%s 跳过: %s 不可用", action, label)
 
-def _atomic_write_parquet(df: pl.DataFrame, out) -> None:
+def _atomic_write_parquet(df: pl.DataFrame, out, *, metadata: dict[str, str] | None = None) -> None:
     """先写临时文件再原子替换, 避免进程中断留下损坏的 parquet。
 
     与 repository._atomic_write_parquet 同语义。adj_factor 的 all.parquet 是全市场
@@ -85,7 +85,7 @@ def _atomic_write_parquet(df: pl.DataFrame, out) -> None:
     # 唯一后缀: 两个写入者共用固定名 tmp 并发写同一文件会交错损坏 (被 rename
     # 定版后分区报废)。崩溃残留的孤儿 tmp 不匹配 *.parquet glob, 读侧无影响。
     tmp = out.with_name(f"{out.name}.{uuid.uuid4().hex[:8]}.tmp")
-    df.write_parquet(tmp)
+    df.write_parquet(tmp, metadata=metadata)
     replace_with_retry(tmp, out)
 
 
@@ -747,7 +747,9 @@ def _align_adj_factor_frame(df: pl.DataFrame) -> pl.DataFrame:
     return df.select(["symbol", "trade_date", "ex_factor", *ADJ_DETAIL_COLS])
 
 
-def _merge_adj_factor_store(out: Path, new_data: pl.DataFrame) -> tuple[int, list[str]]:
+def _merge_adj_factor_store(
+    out: Path, new_data: pl.DataFrame, *, metadata: dict[str, str] | None = None,
+) -> tuple[int, list[str]]:
     """合并写入 adj_factor 的 all.parquet, 返回 (新增行数, 因子发生变化的 symbol 列表)。
 
     how="diagonal" 兼容存量三列 schema (旧行明细自动为 null);
@@ -761,7 +763,7 @@ def _merge_adj_factor_store(out: Path, new_data: pl.DataFrame) -> tuple[int, lis
     out.parent.mkdir(parents=True, exist_ok=True)
     new_data = _align_adj_factor_frame(new_data)
     if not out.exists():
-        _atomic_write_parquet(new_data.sort(["symbol", "trade_date"]), out)
+        _atomic_write_parquet(new_data.sort(["symbol", "trade_date"]), out, metadata=metadata)
         return new_data.height, sorted(new_data["symbol"].unique().to_list())
     existing = pl.read_parquet(out, glob=False)
     before = existing.height
@@ -789,7 +791,7 @@ def _merge_adj_factor_store(out: Path, new_data: pl.DataFrame) -> tuple[int, lis
         )
         .sort(["symbol", "trade_date"])
     )
-    _atomic_write_parquet(merged, out)
+    _atomic_write_parquet(merged, out, metadata=metadata)
     return merged.height - before, changed_symbols
 
 
@@ -803,6 +805,8 @@ def sync_adj_factor(
     asset_type: str = "stock",
     failed_out: list[str] | None = None,
     provider_override: str | None = None,
+    *,
+    metadata: dict[str, str] | None = None,
 ) -> tuple[int, list[str]]:
     """同步除权因子(Starter+)。SDK 接口:`tf.klines.ex_factors(symbols=...)`。
 
@@ -867,7 +871,7 @@ def sync_adj_factor(
             else:
                 factor_dir = "adj_factor_etf" if asset_type == "etf" else "adj_factor"
                 added, affected = _merge_adj_factor_store(
-                    repo.store.data_dir / factor_dir / "all.parquet", new_data
+                    repo.store.data_dir / factor_dir / "all.parquet", new_data, metadata=metadata,
                 )
                 return added, affected
         # 自定义源未配置 adj_factor → 回退 TickFlow
@@ -899,7 +903,7 @@ def sync_adj_factor(
     for i, chunk in enumerate(chunks):
         sleep_between_batches(i, limit.rpm)
         try:
-            raw = _sdk_call_with_deadline(lambda: tf.klines.ex_factors(chunk, **sdk_kwargs))
+            raw = _sdk_call_with_deadline(lambda chunk=chunk: tf.klines.ex_factors(chunk, **sdk_kwargs))
             normalized = _normalize_adj_factor(raw)
             if not normalized.is_empty():
                 all_dfs.append(normalized)
@@ -927,6 +931,9 @@ def sync_adj_factor(
         # P1-12 layer3: 失败标的上浮给调用方 (记重跑清单 + stage_errors)
         if failed_out is not None:
             failed_out.extend(failed_syms)
+        # ETF 按整个请求记录覆盖范围。部分失败不能发布新进度，否则漏掉的批次将不再补查。
+        if asset_type == "etf":
+            raise ProviderRequestError(f"ETF 复权因子获取失败，涉及 {len(failed_syms)} 只标的")
 
     if not all_dfs:
         return 0, []
@@ -935,7 +942,7 @@ def sync_adj_factor(
 
     factor_dir = "adj_factor_etf" if asset_type == "etf" else "adj_factor"
     added, affected = _merge_adj_factor_store(
-        repo.store.data_dir / factor_dir / "all.parquet", new_data
+        repo.store.data_dir / factor_dir / "all.parquet", new_data, metadata=metadata,
     )
     logger.info(
         "adj_factor merged: +%d new rows, %d changed symbols, %d fetched / %d symbols",
