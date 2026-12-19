@@ -1320,8 +1320,7 @@ export function Data() {
 
 								<div className="text-[10px] text-muted">
 									预计扩展至 <span className="font-mono text-secondary">{indexTargetDateText}</span>
-									{indexEarliestDate && <span> (当前最早: <span className="font-mono text-secondary">{indexEarliestDate}</span>
-										)</span>}
+									{indexEarliestDate && <span> (当前最早: <span className="font-mono text-secondary">{indexEarliestDate}</span>)</span>}
 								</div>
 
 								<div className="rounded-btn border border-border bg-base/40 p-3 space-y-2">
