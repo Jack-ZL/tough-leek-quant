@@ -40,11 +40,11 @@ export const DATA_CARD_DEFS: CardDef[] = [
 	{ key: 'adj_factor', label: '除权因子', desc: '复权计算因子', defaultHiddenIfNoCap: true },
 	{ key: 'enriched', label: 'Enriched', desc: '技术指标计算结果', defaultHiddenIfNoCap: false },
 	{ key: 'index', label: '指数', desc: '主要市场指数日K', defaultHiddenIfNoCap: false },
-	{ key: 'etf', label: 'ETF', desc: '场内交易基金日K', defaultHiddenIfNoCap: false, defaultHidden: true },
+	{ key: 'etf', label: 'ETF', desc: '场内交易基金日K', defaultHiddenIfNoCap: false },
 	{ key: 'minute', label: '分钟 K', desc: '分钟级K线(依赖分钟K批量数据)', defaultHiddenIfNoCap: true },
 	{ key: 'financials', label: '财务数据', desc: '财报数据(依赖财务数据)', defaultHiddenIfNoCap: true },
 	{ key: 'regime', label: '市场环境', desc: '每日环境状态(本地计算)', defaultHiddenIfNoCap: false },
-	// 港股画像卡。🔴 排在末尾 ⇒ 超出 DEFAULT_VISIBLE_COUNT(5), 点「恢复默认」后会变成隐藏;
+	// 港股画像卡。🔴 排在末尾 ⇒ 超出 DEFAULT_VISIBLE_COUNT(6), 点「恢复默认」后会变成隐藏;
 	// 但**没点过恢复默认**的用户(含老用户升级)走 getCardVisibility 的 fallthrough, 默认可见 ——
 	// 这是刻意的: 港股同步入口只在这张卡上, 默认藏起来等于让功能不可发现。
 	{ key: 'hk', label: '港股数据', desc: '港股维表 / 日K / 指标 / 复权 / 财务', defaultHiddenIfNoCap: false },
@@ -52,7 +52,7 @@ export const DATA_CARD_DEFS: CardDef[] = [
 
 const DEFAULT_ORDER = DATA_CARD_DEFS.map(d => d.key)
 /** 恢复默认时显示的卡片数量(按默认顺序取前 N 张) */
-const DEFAULT_VISIBLE_COUNT = 5
+const DEFAULT_VISIBLE_COUNT = 6
 
 const CAP_KEY_MAP: Partial<Record<CardKey, string>> = {
 	adj_factor: 'adj_factor',
@@ -124,7 +124,7 @@ export function PageSettingsModal({
 	const toggle = (key: CardKey) => persistVisible({ ...visible, [key]: !(visible[key] ?? true) })
 
 	const reset = () => {
-		// 恢复默认: 默认顺序 + 仅勾选前 5 张卡片, 其余隐藏
+		// 恢复默认: 默认顺序 + 仅勾选前 6 张卡片, 其余隐藏
 		const defaultOrder = [...DEFAULT_ORDER]
 		const defaultVisible: Record<string, boolean> = {}
 		defaultOrder.forEach((k, i) => {

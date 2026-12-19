@@ -164,9 +164,12 @@ export const QK = {
 		['strategies', assetType, timeframe, includeResearch] as const,
 	screenerCachedPrefix,
 	screenerCachedSummary: [...screenerCachedPrefix, 'summary'] as const,
-	screenerSummaryForDate: (asOf: string, taskId?: string) => [...screenerCachedPrefix, 'summary', asOf, taskId ?? ''] as const,
-	screenerCachedResult: (strategyId: string, asOf?: string, ext?: string, events = false) => [...screenerCachedPrefix, 'strategy', strategyId, asOf ?? '', ext ?? '', ...candleEventKey(events)] as const,
-	screenerCached: (asOf?: string, ext?: string, events = false) => [...screenerCachedPrefix, 'all', asOf ?? '', ext ?? '', ...candleEventKey(events)] as const,
+	screenerSummaryForDate: (asOf: string, taskId?: string, strategyIds?: string) =>
+		[...screenerCachedPrefix, 'summary', asOf, taskId ?? '', strategyIds] as const,
+	screenerCachedResult: (strategyId: string, asOf?: string, ext?: string, events = false, strategyIds?: string) =>
+		[...screenerCachedPrefix, 'strategy', strategyId, asOf ?? '', ext ?? '', strategyIds, ...candleEventKey(events)] as const,
+	screenerCached: (asOf?: string, ext?: string, events = false, strategyIds?: string) =>
+		[...screenerCachedPrefix, 'all', asOf ?? '', ext ?? '', strategyIds, ...candleEventKey(events)] as const,
 	screenerKlineBatch: (asOf: string, symbols: string, days: number, events: boolean) => ['screener-kline-batch', asOf, days, events, symbols] as const,
 	screenerDailyTail: (asOf: string, symbols: string, events: boolean) => [...screenerCachedPrefix, 'daily-tail', asOf, events, symbols] as const,
 	/** 扩展列迷你图: 列集 (含显示周期和天数) + 日期 + 标的集。 */
@@ -217,6 +220,7 @@ export const QK = {
 
 	// Data / Pipeline
 	dataStatus: ['data-status'] as const,
+	etfSyncStatus: ['etf-sync'] as const,
 	// 港股数据画像。🔴 前缀 `hk-data-status` 与 A 股 `data-status` **互斥**, 不得共用:
 	// 两者是不同端点、不同缓存策略(A 股有服务端缓存, 港股刻意没有), 共用前缀会让
 	// 一次失效顺带打掉另一个市场的画像, 或反过来让港股同步后 A 股卡片白刷。
@@ -227,6 +231,7 @@ export const QK = {
 	dataIntegrity: ['data-integrity'] as const,
 	/** 分钟数据缺口体检 (发现本地分区中不完整的 标的×交易日) */
 	minuteGaps: ['minute-gaps'] as const,
+	etfMinuteGaps: ['minute-gaps', 'etf'] as const,
 	pipelineJobs: ['pipeline-jobs'] as const,
 	pipelineJobsList: (limit: number) => ['pipeline-jobs', limit] as const,
 	pipelineJob: (id: string) => ['pipeline-job', id] as const,
@@ -258,7 +263,7 @@ export const QK = {
 	instrumentNames: (symbols: readonly string[]) =>
 		['instrument-names', [...new Set(symbols)].sort().join(',')] as const,
 	klineLatest: (symbol: string) => ['kline-latest', symbol] as const,
-	stockLevels: (symbol: string, days?: number) => ['stock-levels', symbol, days ?? 120] as const,
+	stockLevels: (symbol: string, days?: number) => ['stock-levels', symbol, days ?? 250] as const,
 	klineMinute: (symbol: string, date: string) =>
 		['kline-minute', symbol, date] as const,
 	klineMinuteRange: (symbol: string, days: number, asOf?: string) => asOf

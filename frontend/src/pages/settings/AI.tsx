@@ -7,7 +7,14 @@ import {
 	Plus, CheckCircle2, Zap, X, Copy,
 } from 'lucide-react'
 import { useSettings, usePreferences } from '@/lib/useSharedQueries'
-import { api, type AiKeyHealthEvent, type AiModelCapabilities, type AiProfile, type SettingsState, type SponsorModelItem } from '@/lib/api'
+import {
+	api,
+	type AiKeyHealthEvent,
+	type AiModelCapabilities,
+	type AiProfile,
+	type SettingsState,
+	type SponsorModelItem
+} from '@/lib/api'
 import { QK } from '@/lib/queryKeys'
 import codexLogo from './ai-logos/codex.svg'
 import deepseekLogo from './ai-logos/deepseek.svg'
@@ -20,15 +27,7 @@ import runningHubLogo from './ai-logos/runninghub.png'
 import x6Logo from './ai-logos/x6.png'
 import { AnchorWrap } from '@/lib/useCardFlash'
 import { copyText } from '@/lib/clipboard'
-import {
-	DEEPSEEK_FALLBACK_RANGE,
-	MAX_DISCOUNT_FALLBACK_PCT,
-	bandDiscountLabel,
-	discountRangeLabel,
-	loadSponsorModelItems,
-	maxDiscountPct,
-	useSponsorModelItems
-} from '@/lib/sponsor-discount'
+import { bandDiscountLabel, loadSponsorModelItems } from '@/lib/sponsor-discount'
 
 // 折扣率 → 中文折数: 0.6→"6折", 0.35→"3.5折", 0.2→"2折"
 const fmtDiscount = (rate: number) => {
@@ -170,44 +169,29 @@ const presetMeta = (p: AiPreset) => {
 
 /** Modelflare 优惠码: 点击一键复制, 保持 code 节点纯文本便于选中与测试。 */
 function ModelflareCoupon({ code }: { code: string }) {
-  const [copied, setCopied] = useState(false)
-  const handleCopy = async () => {
-    if (await copyText(code)) {
-      setCopied(true)
-      window.setTimeout(() => setCopied(false), 1800)
-    }
-  }
-  return (
-    <span className="mt-2 inline-flex flex-wrap items-center gap-x-2 gap-y-1">
-      <span className="font-medium text-foreground/80">优惠码</span>
-      <button
-        type="button"
-        onClick={handleCopy}
-        title="点击复制优惠码"
-        className="inline-flex items-center gap-1.5 rounded-md border border-amber-500/25 bg-amber-500/10 px-2 py-0.5 transition-colors hover:border-amber-500/45 hover:bg-amber-500/15"
-      >
-        <code className="max-w-full select-all break-all font-mono text-[11px] text-amber-600 dark:text-amber-400">{code}</code>
-        {copied
-          ? <Check className="h-3 w-3 shrink-0 text-bear" />
-          : <Copy className="h-3 w-3 shrink-0 text-amber-600/70 dark:text-amber-400/70" />}
-      </button>
-      <span className="text-[11px] text-muted">{copied ? '已复制' : '每位用户限用一次'}</span>
-    </span>
-  )
-}
-
-/** RunningHub 预设描述: 折扣区间取自实时模型定价; 取不到时回退到集中的兜底文案。 */
-function RunningHubIntro() {
-	const items = useSponsorModelItems()
-	const range = (items && discountRangeLabel(items)) ?? DEEPSEEK_FALLBACK_RANGE
-	const maxPct = (items && maxDiscountPct(items)) ?? MAX_DISCOUNT_FALLBACK_PCT
+	const [copied, setCopied] = useState(false)
+	const handleCopy = async () => {
+		if (await copyText(code)) {
+			setCopied(true)
+			window.setTimeout(() => setCopied(false), 1800)
+		}
+	}
 	return (
-		<>
-			本项目赞助商 · OpenAI 兼容中转，单一接口直连 400+ 主流大模型，<span className="font-medium text-amber-600 dark:text-amber-400">Claude、ChatGPT、Gemini</span> 等国际模型直连稳定不掉线。
-			<span className="font-medium text-amber-600 dark:text-amber-400">DeepSeek v4.1 Flash {range}</span>，
-			<span className="text-muted">全场最高</span><span className="font-medium text-amber-600 dark:text-amber-400">优惠 {maxPct}%</span>，
-			<span>邀请链接注册享</span><span className="font-medium text-amber-600 dark:text-amber-400">首充满减</span><span className="text-muted">(满减额度以官网邀请页为准)</span>。
-		</>
+		<span className="mt-2 inline-flex flex-wrap items-center gap-x-2 gap-y-1">
+			<span className="font-medium text-foreground/80">优惠码</span>
+			<button
+				type="button"
+				onClick={handleCopy}
+				title="点击复制优惠码"
+				className="inline-flex items-center gap-1.5 rounded-md border border-amber-500/25 bg-amber-500/10 px-2 py-0.5 transition-colors hover:border-amber-500/45 hover:bg-amber-500/15"
+			>
+				<code className="max-w-full select-all break-all font-mono text-[11px] text-amber-600 dark:text-amber-400">{code}</code>
+				{copied
+					? <Check className="h-3 w-3 shrink-0 text-bear" />
+					: <Copy className="h-3 w-3 shrink-0 text-amber-600/70 dark:text-amber-400/70" />}
+			</button>
+			<span className="text-[11px] text-muted">{copied ? '已复制' : '使用条件以服务商页面为准'}</span>
+		</span>
 	)
 }
 
@@ -244,7 +228,7 @@ const PRESETS: AiPreset[] = [
 			<>
 				本项目赞助商 · 一个 ModelGo API Key 可调用 Claude、GPT、Gemini、DeepSeek 等模型，支持逐笔查账、预算和消费上限管理。
 				<span className="mt-1 block">
-					注册后，<strong className="font-medium text-amber-600 dark:text-amber-400">DeepSeek V4.1 Flash 1214 享 5 折</strong>，首次充值最高可获 <strong className="font-medium text-amber-600 dark:text-amber-400">25 美元</strong>奖励。
+					注册优惠、适用模型和有效期以服务商活动页面为准。
 				</span>
 			</>
 		),
@@ -263,8 +247,7 @@ const PRESETS: AiPreset[] = [
 			<>
 				本项目赞助商 · OpenAI 兼容接口，支持 GPT、Claude、Gemini、Grok 等模型。请在支持目标模型的分组下创建 API Key。
 				<span className="mt-1 block">
-					单笔充值满 US$20 解锁 <strong className="font-medium text-amber-600 dark:text-amber-400">GPT 0.015x</strong> 分组，满 US$50 解锁 <strong className="font-medium text-amber-600 dark:text-amber-400">Claude 0.1x</strong> 分组。
-					指定 OpenAI 分组提供 <strong className="font-medium text-amber-600 dark:text-amber-400">65% / 75% / 85%</strong> 每日缓存命中率保障。
+					充值条件、可用分组、缓存计价与优惠码有效期以服务商说明为准。
 				</span>
 				<ModelflareCoupon code="f1cc942c2f674f568106bb244f0f1ac0" />
 			</>
@@ -282,7 +265,7 @@ const PRESETS: AiPreset[] = [
 		modelCatalog: 'runninghub',
 		hostHints: ['runninghub'],
 		icon: Sparkles,
-		description: <RunningHubIntro />
+		description: '赞助商的模型中转服务。点击获取模型列表后才查询服务商目录，模型权限、折扣与实际费用以服务商结算为准。'
 	},
 	{
 		label: 'x6.ai',
@@ -291,7 +274,7 @@ const PRESETS: AiPreset[] = [
 		model: 'openai/gpt-6.2-sol-discount',
 		protocol: 'chat_completions',
 		website: 'https://console.x6.ai/register?code=tuSkEebA',
-		websiteLabel: '专属链接注册 · 领 8 折、9 折优惠券',
+		websiteLabel: '推广链接 · 查看注册优惠及条件',
 		sponsor: true,
 		hostHints: ['x6.ai'],
 		description: '合作伙伴 · 一个 API Key 通过 OpenAI 兼容接口接入 Claude、GPT、Gemini、Grok 等模型。请填写 x6.ai API Key，并按 Key 的可用范围选择模型。',
@@ -500,7 +483,12 @@ export function SettingsAIPanel({ highlight }: { highlight?: string } = {}) {
 				? (savedBaseUrl === 'https://api.openai.com/v1' ? OPENAI_PROVIDER : OPENAI_COMPAT_PROVIDER)
 				: savedProvider
 			if (findPreset(apiProvider, savedBaseUrl, CODEX_COMMAND).custom) {
-				customDraft.current = { provider: apiProvider, baseUrl: savedBaseUrl, model: savedOpenAIModel, protocol: savedProtocol }
+				customDraft.current = {
+					provider: apiProvider,
+					baseUrl: savedBaseUrl,
+					model: savedOpenAIModel,
+					protocol: savedProtocol
+				}
 			}
 			draftsInitialized.current = true
 		}
@@ -526,7 +514,10 @@ export function SettingsAIPanel({ highlight }: { highlight?: string } = {}) {
 	// P1-15: 模型/API 地址变化时防抖查询能力表登记 (纯参考提示, 查询失败静默忽略不阻塞配置)
 	useEffect(() => {
 		const m = model.trim()
-		if (!m) { setModelCaps(null); return }
+		if (!m) {
+			setModelCaps(null);
+			return
+		}
 		const t = setTimeout(() => {
 			api.getModelCapabilities(m, baseUrl.trim())
 				.then(caps => setModelCaps(caps.registered ? caps : null))
@@ -585,7 +576,8 @@ export function SettingsAIPanel({ highlight }: { highlight?: string } = {}) {
 	const refreshKeyHealth = async () => {
 		try {
 			setKeyHealth((await api.aiKeyHealth()).events ?? [])
-		} catch { /* 拉不到不打扰: 横幅只是提示, 不是功能入口 */ }
+		} catch { /* 拉不到不打扰: 横幅只是提示, 不是功能入口 */
+		}
 	}
 
 	// 首次挂载: 拉档案库, 标记当前激活档案为编辑目标
@@ -898,15 +890,14 @@ export function SettingsAIPanel({ highlight }: { highlight?: string } = {}) {
 		if (selectedPreset.custom) customDraft.current.protocol = value
 	}
 
-	// 经后端代理拉取 RunningHub 的 /models 全量列表供下拉选择
-	// (浏览器直连会被 RunningHub 网关按 Origin 过滤, 只返回国产模型)
+	// 用户主动请求时，仅展示服务商为此次请求返回的模型。
 	const fetchModelOptions = async () => {
 		setModelsError('')
 		setModelFilter('')
 		setModelsOpen(true)
 		setModelsLoading(true)
 		try {
-			// 共享加载器自带 60s TTL 与并发合并, 与赞助商介绍条共用同一份数据
+			// 60 秒缓存及并发合并，避免重复请求。
 			const items = await loadSponsorModelItems()
 			setModelItems(items)
 		} catch (error) {
@@ -1139,11 +1130,11 @@ export function SettingsAIPanel({ highlight }: { highlight?: string } = {}) {
 										})}
 									</div>
 								)}
-							{libraryOnlySave && (
-								<p className="border-t border-border/40 px-3.5 py-2 text-[10px] leading-relaxed text-muted">
-									新建保存只存入档案库, 不会顶替当前在用的模型; 保存后点档案旁的 ⚡ 启用。
-								</p>
-							)}
+								{libraryOnlySave && (
+									<p className="border-t border-border/40 px-3.5 py-2 text-[10px] leading-relaxed text-muted">
+										新建保存只存入档案库, 不会顶替当前在用的模型; 保存后点档案旁的 ⚡ 启用。
+									</p>
+								)}
 							</section>
 						</aside>
 						{/* 右栏: 配置表单 (服务商下拉 + 按厂商适配的字段) */}
@@ -1158,8 +1149,10 @@ export function SettingsAIPanel({ highlight }: { highlight?: string } = {}) {
 											<button type="button" onClick={() => setProviderOpen(v => !v)} aria-haspopup="listbox" aria-expanded={providerOpen}
 												className={`${INPUT_CLS} flex items-center gap-2 text-left`}>
 												{selectedPreset.logo
-													? <img src={selectedPreset.logo} alt="" className={`h-[18px] w-5 shrink-0 object-contain ${selectedPreset.logoClassName ?? ''}`} />
-													: <SelectedPresetIcon aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-muted" />}
+													?
+													<img src={selectedPreset.logo} alt="" className={`h-[18px] w-5 shrink-0 object-contain ${selectedPreset.logoClassName ?? ''}`} />
+													:
+													<SelectedPresetIcon aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-muted" />}
 												<span className="min-w-0 flex-1 truncate">{selectedPreset.label}</span>
 												{selectedPreset.sponsor &&
 													<span className="shrink-0 rounded-full bg-amber-400/15 px-1.5 py-px text-[9px] font-semibold leading-none text-amber-600 dark:text-amber-400">优惠</span>}
@@ -1178,8 +1171,10 @@ export function SettingsAIPanel({ highlight }: { highlight?: string } = {}) {
 																}}
 																className={`flex w-full items-center gap-2 px-3 py-1.5 text-left transition-colors hover:bg-accent/10 ${active ? 'text-accent' : 'text-secondary'}`}>
 																{p.logo
-																	? <img src={p.logo} alt="" className={`h-[18px] w-5 shrink-0 object-contain ${p.logoClassName ?? ''}`} />
-																	: <Icon aria-hidden="true" className={`h-3.5 w-3.5 shrink-0 ${active ? 'text-accent' : 'text-muted'}`} />}
+																	?
+																	<img src={p.logo} alt="" className={`h-[18px] w-5 shrink-0 object-contain ${p.logoClassName ?? ''}`} />
+																	:
+																	<Icon aria-hidden="true" className={`h-3.5 w-3.5 shrink-0 ${active ? 'text-accent' : 'text-muted'}`} />}
 																<span className="min-w-0 flex-1 truncate text-xs font-medium">{p.label}</span>
 																<span className="shrink-0 font-mono text-[10px] text-muted/70">{presetMeta(p)}</span>
 																{p.sponsor &&
@@ -1355,7 +1350,7 @@ export function SettingsAIPanel({ highlight }: { highlight?: string } = {}) {
 													</div>
 												)}
 
-												<Field label={<>API Key <span className="ml-1 inline-flex items-center gap-1 font-normal tracking-normal text-amber-500 dark:text-amber-400"><AlertCircle className="h-3 w-3 shrink-0" />仅保存在本机项目文件, 不会上传到任何服务器。</span></>} hint={needsNewKey ? '切换 API 主机后，请填写该服务商的 API Key。' : undefined}>
+												<Field label={<>API Key <span className="ml-1 inline-flex items-center gap-1 font-normal tracking-normal text-amber-500 dark:text-amber-400"><AlertCircle className="h-3 w-3 shrink-0" />密钥保存在工作台后端，调用时发送至配置的接口。</span></>} hint={needsNewKey ? '切换 API 主机后，请填写该服务商的 API Key。' : undefined}>
 													<div className="relative">
 														<input type={showKey ? 'text' : 'password'} value={apiKey} onChange={e => setApiKey(e.target.value)} placeholder={canReuseSavedKey ? `${s?.ai_api_key_masked} · 留空不修改` : selectedPreset.keyPlaceholder ?? 'sk-...'} className={`${INPUT_CLS} pr-9`} />
 														<button onClick={() => setShowKey(v => !v)} className="absolute right-2 top-1/2 -translate-y-1/2 text-muted/40 hover:text-muted" tabIndex={-1} aria-label={showKey ? '隐藏' : '显示'}>
@@ -1432,13 +1427,17 @@ export function SettingsAIPanel({ highlight }: { highlight?: string } = {}) {
 							{/* 操作卡: 安全说明 + 保存/清空 + 配置文件入口。独立成卡让「保存」始终在视觉收尾处, 不必滚过长表单才找到。 */}
 							<section className="overflow-hidden rounded-card border border-border bg-surface">
 								<div className="flex flex-col gap-3 px-5 py-4">
-									{isCodexProvider && (
+									{isCodexProvider ? (
 										<div className="flex min-w-0 items-start gap-2 sm:flex-1">
 											<AlertCircle className="mt-px h-3.5 w-3.5 shrink-0 text-amber-500 dark:text-amber-400" />
 											<p className="text-[11px] font-medium leading-relaxed text-amber-500 dark:text-amber-300">
 												Codex CLI 会复用本机已登录账户, 分析上下文将发送给 OpenAI/Codex。
 											</p>
 										</div>
+									) : (
+										<p className="text-[11px] leading-relaxed text-muted">
+											密钥保存在工作台后端，调用时发送至配置的接口。模型服务及中转服务可能收到对话、行情和工具结果。请核对地址及数据授权，勿在对话中填写凭证。
+										</p>
 									)}
 									<div className="flex w-full flex-wrap items-center gap-2">
 										{testResult?.ok && (
@@ -1615,8 +1614,11 @@ function DebateRoleSection() {
 			}
 			setSaved(a)
 			setDraft(a)
-		}).catch(() => { /* 静默: 拉不到就保持默认 (全跟随激活档案) */ })
-		return () => { cancelled = true }
+		}).catch(() => { /* 静默: 拉不到就保持默认 (全跟随激活档案) */
+		})
+		return () => {
+			cancelled = true
+		}
 	}, [])
 
 	const dirty = draft.bull !== saved.bull || draft.bear !== saved.bear || draft.judge !== saved.judge
@@ -1628,7 +1630,8 @@ function DebateRoleSection() {
 			setSaved(res.assignments ?? draft)
 			setJustSaved(true)
 			setTimeout(() => setJustSaved(false), 2000)
-		} catch { /* request 内部已 toast */ } finally {
+		} catch { /* request 内部已 toast */
+		} finally {
 			setSaving(false)
 		}
 	}

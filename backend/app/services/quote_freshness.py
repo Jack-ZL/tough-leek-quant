@@ -4,7 +4,24 @@ from __future__ import annotations
 import math
 from datetime import datetime, time
 
-from app.market_time import CN_TZ, cn_now
+from app import market_time
+from app.market_time import CN_TZ
+
+
+def cn_now() -> datetime:
+    """晚绑定到 ``market_time.cn_now`` (调用时才查模块属性)。
+
+    🔴 不能写 ``from app.market_time import cn_now``: 本模块是在
+    ``kline._daily_freshness`` 等处**函数内惰性导入**的。若进程里的首次导入
+    恰好落在某个测试对 ``market_time.cn_now`` 的补丁窗口内 (如
+    ``test_etf_adj_factor.etf_pipeline``夹具), import 会把冻结时钟永久绑进
+    本模块 —— 补丁还原后本模块仍读冻结时间, 让后续按真实时间断言的
+    ``test_quote_freshness`` 无故变红。调用时查属性则补丁生效、还原也生效
+    (与 ``stock_analyzer._TODAY_BY_MARKET`` 的 lambda 晚绑定同一口径)。
+    本函数自身仍是模块属性, ``monkeypatch.setattr(quote_freshness, "cn_now", ...)``
+    的既有缝隙不受影响。
+    """
+    return market_time.cn_now()
 from app.services import trading_day
 
 

@@ -16,6 +16,7 @@ import { symbolMarket } from '@/lib/marketContent'
 import { DEFAULT_MARKET } from '@/lib/market'
 import { useMarket } from '@/lib/marketStore'
 import { STOCK_SEARCH_CONFIG, PRICE_ALERT_SUPPORT } from '@/lib/stock-analysis-market-support'
+import { fmtAssetPrice, pricePrecision } from '@/lib/format'
 import { toast } from '@/components/Toast'
 import {
 	startAnalysis, findTodayReport, useHistoryReports,
@@ -215,16 +216,17 @@ export function StockAnalysisBoard({ symbol, onLatestClose }: {
 	// symbolMarket (按显式后缀, 不兜底 CN); 两市场缓存键前缀互斥 (hk-daily / kline),
 	// 行类型同为 KlineRow[] 故图表直接复用, limit_* 恒 null 是港股无涨跌停的正确行为。
 	const isHk = symbolMarket(symbol) === 'HK'
+	// 港股仍走独立日K端点; A 股 rows 改由关键价位端点一并返回(与图表同一快照),
+	// 空库时沿用日 K 接口补数后重算 — 两路互斥, 不重复拉取。
 	const kline = useQuery<HkDailyResponse | KlineDailyResponse, Error>({
 		// QK 集中键 (start/end 空串 = 滚动最近窗口, 无日期边界)。收益: 键进集中
 		// 管理, 且 useQuoteStream 的焦点股增量合并对无边界键生效 — 此前私拼 3 元
 		// 键永远修补不到; 注意合并依赖 _focusSymbol (预览弹窗设置焦点), 看板单独
 		// 打开时仍靠 60s staleTime 重拉, 与其他日K入口的键 (带真实日期) 不共享。
 		// 港股未接入 quote_service 全市场轮询, 增量合并不适用, 同样靠 60s 重拉。
-		queryKey: isHk ? QK.hkDaily(symbol, '', '', 250) : QK.kline(symbol, '', ''),
-		queryFn: (): Promise<HkDailyResponse | KlineDailyResponse> =>
-			isHk ? api.hkDaily(symbol, { limit: 250 }) : api.klineDaily(symbol, 250),
-		enabled: !!symbol,
+		queryKey: QK.hkDaily(symbol, '', '', 250),
+		queryFn: (): Promise<HkDailyResponse | KlineDailyResponse> => api.hkDaily(symbol, { limit: 250 }),
+		enabled: !!symbol && isHk,
 		staleTime: 60_000,
 		placeholderData: (prev: any, prevQuery: any) =>
 			(prevQuery?.queryKey as readonly unknown[] | undefined)?.[1] === symbol ? prev : undefined,
@@ -232,23 +234,31 @@ export function StockAnalysisBoard({ symbol, onLatestClose }: {
 
 	const levelsQ = useQuery({
 		queryKey: QK.stockLevels(symbol),
-		queryFn: () => api.stockAnalysisLevels(symbol, 250),
+		queryFn: async () => {
+			const result = await api.stockAnalysisLevels(symbol, 250)
+			if (isHk || result.rows?.length) return result
+			// 沿用日 K 接口的空库补数能力，补齐后用同一快照重新计算价位和图表。
+			const daily = await api.klineDaily(symbol, 500)
+			if (!result.rows) return { ...result, rows: daily.rows.slice(-250) }
+			return daily.rows.length ? api.stockAnalysisLevels(symbol, 250) : result
+		},
 		enabled: !!symbol,
 		staleTime: 60_000,
 	})
 
-	const rows = kline.data?.rows ?? []
+	const rows = (isHk ? kline.data?.rows : levelsQ.data?.rows) ?? []
 	// 最新收盘价取自日K rows(CN/HK 同型), 不依赖 CN 关键价位端点的 close。
 	const latestClose = rows.length > 0 ? rows[rows.length - 1].close : null
 	useEffect(() => {
 		onLatestClose?.(latestClose)
 	}, [latestClose, onLatestClose])
 
-	if (kline.isLoading) {
+	const primary = isHk ? kline : levelsQ
+	if (primary.isLoading) {
 		return <div className="flex items-center justify-center py-20"><Loader2 className="h-5 w-5 animate-spin text-muted" /></div>
 	}
 
-	if (kline.isError) {
+	if (primary.isError) {
 		return (
 			<EmptyState
 				icon={AlertTriangle}
@@ -289,9 +299,9 @@ export function StockAnalysisBoard({ symbol, onLatestClose }: {
 					<div className="flex items-baseline gap-2 shrink-0">
 						<span className="text-[10px] text-muted">{rows.length} 个交易日</span>
 						<span className="text-[10px] text-muted/60">·</span>
-						<span className="text-[10px] text-muted">当前价</span>
+						<span className="text-[10px] text-muted">最新收盘</span>
 						<span className={`text-[16px] leading-6 font-mono font-bold ${isUp ? 'text-bull' : 'text-bear'}`}>
-							{curClose?.toFixed(2) ?? '—'}
+							{fmtAssetPrice(curClose, levelsQ.data?.asset_type)}
 						</span>
 					</div>
 				</div>
@@ -304,6 +314,7 @@ export function StockAnalysisBoard({ symbol, onLatestClose }: {
 					seriesDates={levelsQ.data?.dates}
 					defaultLevelTypes={['sr', 'pivot', 'keltner_s']}
 					scopeKey={symbol}
+					precision={pricePrecision(levelsQ.data?.asset_type)}
 					height={480}
 				/>
 			</div>
@@ -354,7 +365,7 @@ function HistorySidebar() {
 										<div className="mt-0.5 flex items-center gap-2 text-[10px] text-muted">
 											<span>{fmtRelative(r.created_at)}</span>
 											{r.close != null &&
-												<span className="font-mono">价 {r.close.toFixed(2)}</span>}
+												<span className="font-mono">价 {fmtAssetPrice(r.close, r.asset_type)}</span>}
 											{/* 研判卡方向标签 (红多绿空); ok=false 不显示, 详情在报告里看 */}
 											{r.verdict?.ok && (
 												<span className={

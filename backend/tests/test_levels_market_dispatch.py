@@ -105,7 +105,8 @@ def test_hk_levels_return_non_empty_payload():
     out = _call_levels(_Repo(hk=_frame(150)), "00700.HK")
     assert out["summary"] != "无数据"
     assert out["close"] is not None
-    assert len(out["dates"]) == 150
+    # 0.5.3 口径: /levels 经 level_window tail(days), 150 根截到默认 120
+    assert len(out["dates"]) == 120
     # 11 类 markLine 至少算出了若干类
     assert any(out["levels"][k] for k in _LEVEL_KEYS), out["levels"]
     # 布林/Keltner/ATR 曲线也要有 (前端画通道用)
@@ -207,10 +208,11 @@ def test_levels_rejects_blank_symbol():
 # ===== load_kline_window 本身的契约 =====
 
 def test_load_kline_window_does_not_tail():
-    """``load_kline_window`` **不截断** (截断是 ``_load_kline`` 的口径)。
+    """``load_kline_window`` **不截断** (截断是 ``level_window`` 的口径)。
 
-    🔴 若这里也 tail, ``/levels`` 的 A 股行为会变: ``days*2`` 个日历天能取到
-    多于 ``days`` 根交易日 K, 历史上端点是全量返回的。
+    🔴 本函数只负责市场分派与 ``days*2`` 日历天预取; 去重 + tail 统一在
+    ``level_window`` 落地 (/levels 与 AI 链路都走它, 见 test_analysis_window)。
+    若这里也 tail, 预取冗余就没了意义, 且两层截断口径会各自漂移。
     """
     n = _KLINE_WINDOW + 40
     repo = _Repo(cn=_frame(n))

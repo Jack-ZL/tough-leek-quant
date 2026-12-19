@@ -1,8 +1,9 @@
-"""A-share price-limit rules shared by indicators, backtests, and APIs.
+"""A-share and ETF price-limit rules shared by indicators, backtests, and APIs.
 
 多市场
 ------
-本模块回答的是**A 股专属**问题 (板块涨跌幅、注册制上市初期无涨跌幅窗口)。
+本模块回答的是**A 股专属**问题 (板块涨跌幅、注册制上市初期无涨跌幅窗口);
+ETF 涨跌幅与最小价位按 ``app.etf_rules`` 的品种/日期分档解析。
 港股无涨跌停, 这些概念不存在, 因此:
 
 - ``price_limit_pct`` / ``polars_price_limit_pct`` 接受 ``market`` 参数,
@@ -30,6 +31,7 @@ from datetime import date, datetime, timedelta
 import numpy as np
 import polars as pl
 
+from app.etf_rules import ETF_PATTERN, etf_rules, is_etf_symbol
 from app.market import Market, assert_symbol_market, rules_for
 
 MAIN_BOARD_ST_LIMIT_CHANGE_DATE = date(2026, 7, 6)
@@ -104,7 +106,7 @@ def price_limit_pct(
     """该标的在 ``trade_date`` 的日涨跌幅限制 (小数比率)。
 
     Returns:
-        A 股: 0.05 / 0.10 / 0.20 / 0.30。
+        A 股: 0.05 / 0.10 / 0.20 / 0.30; ETF 按品种/日期分档。
         **无涨跌停的市场 (港股): ``None``** —— 不是 0, 也不是一个很大的数。
         消费方必须把 ``None`` 理解为「该市场无此约束」, 并让
         ``limit_up_price`` / ``limit_down_price`` 落 null。
@@ -116,6 +118,8 @@ def price_limit_pct(
     assert_symbol_market(symbol, rules.market)
     if not rules.has_price_limit:
         return None
+    if is_etf_symbol(symbol):
+        return etf_rules().resolve(symbol, trade_date).limit_pct
     base = board_limit_pct(symbol)
     if _is_gem(symbol) and trade_date < GEM_20PCT_LIMIT_START_DATE:
         base = MAIN_BOARD_LIMIT
@@ -158,13 +162,13 @@ NO_LIMIT_CALENDAR_MARGIN_DAYS_BJ = 3
 
 
 def no_limit_window_days(symbol: str, listing_date: date | None) -> int:
-    """上市初期无涨跌幅限制的交易日窗口数; 0 = 不适用 (老股/无上市日)。
+    """上市初期无涨跌幅限制的交易日窗口数; 0 = 不适用 (老股/无上市日/ETF)。
 
     **A 股专属概念** (注册制改革的产物): 港股本来就无涨跌停, 不存在「窗口」。
     非 A 股 symbol 抛 :class:`~app.market.SymbolMarketMismatchError`。
     """
     assert_symbol_market(symbol, Market.CN)
-    if listing_date is None:
+    if listing_date is None or is_etf_symbol(symbol):
         return 0
     if symbol.endswith(".BJ"):
         return NO_LIMIT_WINDOW_TRADING_DAYS_BJ if listing_date >= BJ_OPENING_DATE else 0
@@ -264,8 +268,17 @@ def polars_price_limit_pct(
         & ~is_non_main
         & (trade_date < pl.lit(MAIN_BOARD_ST_LIMIT_CHANGE_DATE))
     )
+    etf_rate = pl.lit(MAIN_BOARD_LIMIT)
+    for band in etf_rules().bands:
+        if band.since:
+            first = symbol.replace_strict(dict(band.since), default=None, return_dtype=pl.Date)
+            active = trade_date.is_between(first, band.end)
+        else:
+            active = symbol.is_in(sorted(band.symbols)) & trade_date.is_between(band.start, band.end)
+        etf_rate = pl.when(active).then(band.value).otherwise(etf_rate)
     return (
-        pl.when(legacy_main_st).then(LEGACY_MAIN_BOARD_ST_LIMIT)
+        pl.when(symbol.str.contains(ETF_PATTERN)).then(etf_rate)
+        .when(legacy_main_st).then(LEGACY_MAIN_BOARD_ST_LIMIT)
         .otherwise(base)
         .cast(pl.Float64)
     )
@@ -276,12 +289,18 @@ def polars_is_risk_warning_name(name: pl.Expr) -> pl.Expr:
     return name.fill_null("").str.to_uppercase().str.contains("ST", literal=True)
 
 
-def polars_limit_price(previous: pl.Expr, limit_pct: pl.Expr, *, up: bool) -> pl.Expr:
-    """Calculate exchange half-up prices with integer-cent arithmetic."""
+def polars_tick_scale() -> pl.Expr:
+    return pl.when(pl.col("symbol").str.contains(ETF_PATTERN)).then(1000).otherwise(100)
+
+
+def polars_limit_price(
+    previous: pl.Expr, limit_pct: pl.Expr, *, up: bool, scale: pl.Expr | int = 100,
+) -> pl.Expr:
+    """先取整到最小报价单位，再用整数百分比四舍五入。"""
     sign = 1 if up else -1
     numerator = ((1 + sign * limit_pct) * 100).round(0).cast(pl.Int64)
-    cents = (previous * 100 + 0.5).floor().cast(pl.Int64)
-    return ((cents * numerator + 50) // 100) / 100
+    ticks = (previous.cast(pl.Float64) * scale + 0.5).floor().cast(pl.Int64)
+    return ((ticks * numerator + 50) // 100) / scale
 
 
 def numpy_limit_pct_vectors(
@@ -295,8 +314,8 @@ def numpy_limit_pct_vectors(
         count=len(symbols),
     )
     legacy = current.copy()
-    for asset_id, (_symbol, name) in enumerate(zip(symbols, names, strict=True)):
-        if current[asset_id] == MAIN_BOARD_LIMIT and is_risk_warning_name(name):
+    for asset_id, (symbol, name) in enumerate(zip(symbols, names, strict=True)):
+        if current[asset_id] == MAIN_BOARD_LIMIT and is_risk_warning_name(name) and not is_etf_symbol(str(symbol)):
             legacy[asset_id] = LEGACY_MAIN_BOARD_ST_LIMIT
     return legacy, current
 
@@ -372,9 +391,25 @@ def write_numpy_price_limit_matrix(
     if pre_gem_rows.any():
         pre_gem = numpy_gem_pre_registration_vector(symbols, legacy, names)
         target[pre_gem_rows] = pre_gem.astype(np.float32, copy=False)
+    for band, indices, starts in numpy_etf_bands(symbols):
+        days = np.array([d.toordinal() for d in trading_dates])
+        for start in np.unique(starts):
+            rows = (days >= start) & (days <= band.end.toordinal())
+            target[np.ix_(rows, indices[starts == start])] = band.value
     if valid is not None:
         target[~valid] = np.nan
     return target
+
+
+def numpy_etf_bands(symbols: Sequence[str]):
+    """预先映射资产列，避免每日循环遍历整张 ETF 名单。"""
+    positions = {symbol: i for i, symbol in enumerate(symbols) if is_etf_symbol(symbol)}
+    if positions:
+        for band in etf_rules().bands:
+            indices = [positions[s] for s in band.symbols if s in positions]
+            if indices:
+                starts = [band.since.get(symbols[i], band.start).toordinal() for i in indices]
+                yield band, np.asarray(indices), np.asarray(starts)
 
 
 def numpy_limit_price(
@@ -382,14 +417,14 @@ def numpy_limit_price(
     limit_pct: np.ndarray,
     *,
     up: bool,
+    scale: np.ndarray | None = None,
 ) -> np.ndarray:
     """NumPy counterpart of :func:`polars_limit_price`."""
     sign = 1 if up else -1
     numerator = np.rint((1.0 + sign * limit_pct) * 100.0).astype(np.int64)
     result = np.full(previous.shape, np.nan, dtype=np.float64)
     finite = np.isfinite(previous)
-    cents = np.floor(previous[finite] * 100.0 + 0.5).astype(np.int64)
-    result[finite] = (
-        ((cents * numerator[finite] + 50) // 100).astype(np.float64) / 100.0
-    )
+    units = 100.0 if scale is None else scale[finite]
+    ticks = np.floor(previous[finite] * units + 0.5).astype(np.int64)
+    result[finite] = ((ticks * numerator[finite] + 50) // 100) / units
     return result

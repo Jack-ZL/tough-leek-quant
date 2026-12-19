@@ -575,7 +575,7 @@ export function MiningWorkbench() {
 			return
 		}
 		const commissionBps = parseBoundedNumber(draft.commissionBps, '佣金', 0, 500)
-		const stampTaxBps = parseBoundedNumber(draft.stampTaxBps, '印花税', 0, 500)
+		const stampTaxBps = draft.assetType === 'etf' ? 0 : parseBoundedNumber(draft.stampTaxBps, '印花税', 0, 500)
 		const slippageBps = parseBoundedNumber(draft.slippageBps, '滑点', 0, 1000)
 		const correlationThreshold = parseBoundedNumber(draft.correlationThreshold, '相关阈值', Number.EPSILON, 1)
 		const maxCombinationFactors = parseBoundedNumber(draft.maxCombinationFactors, '组合上限', 1, 4, true)
@@ -757,8 +757,7 @@ export function MiningWorkbench() {
 							<div className="max-h-32 space-y-1 overflow-y-auto pr-1">
 								{strategies.map(item =>
 									<label key={item.id} className="flex min-w-0 cursor-pointer items-center gap-1.5 text-[9px] text-secondary"><input type="checkbox" className="h-3 w-3 accent-accent" checked={draft.strategyIds.includes(item.id)} onChange={() => toggleStrategy(item.id)} /><span className="truncate" title={item.description}>{strategyOptionLabel(item)}{item.library?.group_name ? ` · ${item.library.group_name}` : ''}</span></label>)}
-								{strategyQuery.isError &&
-									<div className="text-[9px] text-danger">策略目录加载失败</div>}
+								{strategyQuery.isError && <div className="text-[9px] text-danger">策略目录加载失败</div>}
 								{!strategyQuery.isLoading && !strategyQuery.isError && !strategies.length &&
 									<div className="text-[9px] text-muted">无可用 matrix-native 策略</div>}
 							</div>
@@ -768,7 +767,7 @@ export function MiningWorkbench() {
 							<div className="mb-2 flex items-center gap-1.5 text-[10px] font-semibold text-secondary"><Settings2 className="h-3 w-3" />成本与预算</div>
 							<div className="grid grid-cols-3 gap-2">
 								<label><span className={LABEL}>佣金 bp</span><input className={INPUT} inputMode="decimal" value={draft.commissionBps} onChange={event => updateDraft('commissionBps', event.target.value)} /></label>
-								<label><span className={LABEL}>印花税 bp</span><input className={INPUT} inputMode="decimal" value={draft.stampTaxBps} onChange={event => updateDraft('stampTaxBps', event.target.value)} /></label>
+								<label><span className={LABEL}>印花税 bp</span><input className={INPUT} inputMode="decimal" disabled={draft.assetType === 'etf'} value={draft.assetType === 'etf' ? '0' : draft.stampTaxBps} onChange={event => updateDraft('stampTaxBps', event.target.value)} /></label>
 								<label><span className={LABEL}>滑点 bp</span><input className={INPUT} inputMode="decimal" value={draft.slippageBps} onChange={event => updateDraft('slippageBps', event.target.value)} /></label>
 								<label><span className={LABEL}>相关阈值</span><input className={INPUT} inputMode="decimal" value={draft.correlationThreshold} onChange={event => updateDraft('correlationThreshold', event.target.value)} /></label>
 								<label><span className={LABEL}>组合上限</span><input className={INPUT} inputMode="numeric" value={draft.maxCombinationFactors} onChange={event => updateDraft('maxCombinationFactors', event.target.value)} /></label>
@@ -812,8 +811,7 @@ export function MiningWorkbench() {
 
 				<section className="min-w-0 bg-surface xl:max-h-[calc(100vh-9rem)] xl:overflow-y-auto">
 					<RunStatus run={task.run} progress={task.progress} error={task.error} reconnecting={task.reconnecting} />
-					{task.run?.request?.auto_screening &&
-						<AutoScreeningCard screening={task.run.request.auto_screening} />}
+					{task.run?.request?.auto_screening && <AutoScreeningCard screening={task.run.request.auto_screening} />}
 					{showingPrevious &&
 						<div className="border-b border-warning/30 bg-warning/5 px-3 py-1.5 text-[10px] text-warning">历史结果 · run {result?.run_id}。当前 run {task.runId} {task.isPending ? '仍在执行' : '未成功完成'}，以下内容仅供参考，候选操作已禁用。</div>}
 
@@ -967,8 +965,7 @@ export function MiningWorkbench() {
 							<div className="mt-4 flex justify-end gap-2">
 								<button type="button" disabled={regimeRecomputeAndRun.isPending} onClick={() => setRegimeBackfill(null)} className="h-8 rounded-btn border border-border px-3 text-xs text-secondary hover:bg-elevated disabled:opacity-50">取消</button>
 								<button type="button" disabled={regimeRecomputeAndRun.isPending} onClick={() => regimeRecomputeAndRun.mutate(regimeBackfill)} className="inline-flex h-8 items-center gap-1.5 rounded-btn bg-accent px-3 text-xs font-semibold text-white hover:opacity-90 disabled:opacity-50">
-									{regimeRecomputeAndRun.isPending ?
-										<LoaderCircle className="h-3.5 w-3.5 animate-spin" /> :
+									{regimeRecomputeAndRun.isPending ? <LoaderCircle className="h-3.5 w-3.5 animate-spin" /> :
 										<Database className="h-3.5 w-3.5" />}
 									补算并重新挖掘
 								</button>

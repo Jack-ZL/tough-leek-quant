@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 // 个股分析看板的市场路由回归闸 (CONTRIBUTING §3.1 / §4 / §7):
-//   1. 🔴 港股代码 (5 位 + .HK) **必须**走 /api/hk/daily (api.hkDaily), A 股走
-//      /api/kline/daily (api.klineDaily)。/api/kline/daily 只读 A 股 enriched,
+//   1. 🔴 港股代码 (5 位 + .HK) **必须**走 /api/hk/daily (api.hkDaily), A 股 rows
+//      由关键价位端点返回, 空库时走 /api/kline/daily (api.klineDaily, 500 根) 补数。
+//      /api/kline/daily 只读 A 股 enriched,
 //      港股代码会静默返回空 rows ⇒ 误报「暂无日K」—— 把「数据在另一张表」伪装成
 //      「没有数据」, 是静默给出误导性结论级别的缺陷, 肉眼 review 看不出来。
 //   2. 🔴 判据用 symbolMarket (按显式后缀, 不兜底 CN), 不得按位数/前缀臆测市场。
@@ -126,7 +127,7 @@ it('A 股代码走 klineDaily 而非 hkDaily, 路径不被港股分支污染', a
 	h.hkDaily.mockResolvedValue(hkPayload([]))
 	await mount('600519.SH')
 	await settled(() => expect(kchart()).not.toBeNull())
-	expect(h.klineDaily).toHaveBeenCalledWith('600519.SH', 250)
+	expect(h.klineDaily).toHaveBeenCalledWith('600519.SH', 500)
 	expect(h.hkDaily).not.toHaveBeenCalled()
 	expect(kchart()!.getAttribute('data-rows')).toBe('3')
 })

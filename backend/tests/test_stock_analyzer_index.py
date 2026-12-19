@@ -1,4 +1,11 @@
 """AI 分析 prompt 指数 / ETF 文案测试。"""
+import json
+from types import SimpleNamespace
+
+import polars as pl
+import pytest
+
+from app.services import ai_provider, stock_analyzer
 from app.services.stock_analyzer import _build_user_prompt
 
 
@@ -31,43 +38,20 @@ def test_user_prompt_etf_no_financials():
     assert "尚未同步财务报表" not in prompt
 
 
-# ===== V3: 虚拟持仓注入 =====
 
-def test_user_prompt_injects_paper_position():
-    """模拟盘持有该标的: 注入持仓数量/成本/浮盈, 并要求 AI 给持仓建议。"""
-    from app.services.stock_analyzer import _paper_position_part, _build_user_prompt
+async def test_report_error_never_exposes_upstream_payload(tmp_path, monkeypatch, caplog):
+    monkeypatch.setattr(stock_analyzer, "_load_kline", lambda *_: pl.DataFrame({"close": [9.1]}))
+    monkeypatch.setattr(stock_analyzer, "compute_levels", lambda *_: {})
 
-    part = _paper_position_part([{"account_id": "default", "qty": 1000, "avg_cost": 10.0}],
-                                close=11.0, raw_close=11.0)
-    assert "1000 股" in part
-    assert "10.000" in part
-    assert "+10.00%" in part
-    assert "虚拟持仓" in part
+    async def stream(*args, **kwargs):
+        raise ValueError("token=private-test-data")
+        yield  # pragma: no cover
 
-    prompt = _build_user_prompt(
-        kline_tail=[{"date": "2026-07-24", "close": 11.0}],
-        fins={"metrics": [], "income": []},
-        levels={}, close=11.0, symbol="600000.SH", focus="",
-        paper_positions=[{"account_id": "default", "qty": 1000, "avg_cost": 10.0}],
-        raw_close=11.0,
-    )
-    assert "模拟盘" in prompt and "持仓 1000 股" in prompt
-
-
-def test_paper_position_part_multi_account():
-    """V2 多账户: 逐账户注入, 空仓账户跳过, 全空返回空串。"""
-    from app.services.stock_analyzer import _paper_position_part
-
-    part = _paper_position_part(
-        [
-            {"account_id": "a1", "qty": 100, "avg_cost": 10.0},
-            {"account_id": "a2", "qty": 0, "avg_cost": 10.0},
-            {"account_id": "a3", "qty": 200, "avg_cost": 20.0},
-        ],
-        close=11.0, raw_close=11.0,
-    )
-    assert "账户 a1" in part and "账户 a3" in part
-    assert "a2" not in part
+    monkeypatch.setattr(ai_provider, "stream_ai_text", stream)
+    repo = SimpleNamespace(resolve_asset_type=lambda _: "etf")
+    events = [json.loads(x) async for x in stock_analyzer.analyze_stock_stream(repo, tmp_path, "518880.SH")]
+    assert events[-1]["type"] == "error"
+    assert "private-test-data" not in str(events) + caplog.text
 
 
 def test_paper_position_part_empty_without_position():
@@ -116,12 +100,13 @@ def test_system_prompt_search_variant():
 
 
 def test_system_prompt_offline_variant():
+    """离线变体按 0.5.3 合规口径: 只陈述实际量价, 不凭量价推断未公开消息。"""
     from app.services.stock_analyzer import _SYSTEM_PROMPT, _build_system_prompt
 
     offline = _build_system_prompt(False)
     assert offline == _SYSTEM_PROMPT  # 兼容旧引用: 默认无联网
-    assert "消息面(价量异动推断)" in offline
-    assert "当前模型未启用联网搜索" in offline
+    assert "量价异动与数据局限" in offline
+    assert "不能凭量价推断未公开信息" in offline
     assert "综合研判与风险提示" in offline
     # 不得声称有搜索能力
     assert "你已启用联网搜索" not in offline
@@ -138,8 +123,8 @@ def test_user_prompt_news_hint_follows_web_search():
         asset_type="index",
     )
     offline = _build_user_prompt(**common)
-    assert "消息面维度基于价量异动推断即可" in offline
+    assert "仅说明观察到的量价变化，消息原因未知" in offline
 
     online = _build_user_prompt(**common, web_search=True)
     assert "联网检索" in online
-    assert "价量异动推断即可" not in online
+    assert "消息原因未知" not in online

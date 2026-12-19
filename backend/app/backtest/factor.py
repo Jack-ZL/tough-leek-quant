@@ -69,6 +69,10 @@ class FactorConfig:
     commission_pct: float | None = None
     stamp_tax_pct: float | None = None
 
+    def __post_init__(self) -> None:
+        if self.asset_type == "etf":
+            self.stamp_tax_pct = 0.0
+
 
 @dataclass
 class GroupStats:
@@ -126,6 +130,10 @@ class FactorBatchConfig:
     asset_type: str = "stock"
     commission_pct: float | None = None
     stamp_tax_pct: float | None = None
+
+    def __post_init__(self) -> None:
+        if self.asset_type == "etf":
+            self.stamp_tax_pct = 0.0
 
 
 @dataclass

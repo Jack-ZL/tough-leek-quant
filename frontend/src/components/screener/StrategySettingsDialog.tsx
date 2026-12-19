@@ -27,7 +27,7 @@ import {
 import { QK } from '@/lib/queryKeys'
 import { selectableStrategies, strategyOptionLabel } from '@/lib/strategyLibrary'
 import { toPercentages, normalizeWeights } from '@/lib/weights'
-import { groupParams, visibleParams } from '@/lib/strategyParams'
+import { changeUnitHint, groupParams, visibleParams } from '@/lib/strategyParams'
 import { toast } from '@/components/Toast'
 import { BUILTIN_COLUMNS } from '@/lib/watchlist-columns'
 import { color } from '@/lib/colors'
@@ -298,6 +298,8 @@ const ParamField = memo(function ParamField({ def, value, onChange, onApplyValue
 				max={def.max}
 				className={`${FIELD_INPUT_CLS} w-24 px-2 text-center`}
 			/>
+			{changeUnitHint(def, value) &&
+				<span className="block text-[11px] text-secondary">{changeUnitHint(def, value)}</span>}
 			{def.min != null && def.max != null && (
 				<span className="whitespace-nowrap text-[10px] text-muted/60">{def.min}~{def.max}</span>
 			)}

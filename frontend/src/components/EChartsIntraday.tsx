@@ -47,6 +47,10 @@ function isValidPrice(v: number | null | undefined): v is number {
 	return typeof v === 'number' && Number.isFinite(v) && v > 0
 }
 
+function estimatedEtfLimits(assetType?: Props['assetType'], info?: PriceLimitInfo) {
+	return assetType === 'etf' && !(isValidPrice(info?.limit_up) && isValidPrice(info?.limit_down))
+}
+
 function buildOption(data: MinuteKlineRow[], prevClose: number | undefined, avgPrices: (number | null)[], lineColor: string, areaColor: string, yMode: YMode, ct: ChartTheme, priceLimit?: PriceLimitInfo, showLimitLines = true, showAvgLine = true, priceLines: Props['priceLines'] = [], assetType?: Props['assetType']): EChartsOption {
 	const digits = pricePrecision(assetType)
 	const limitLinesActive = assetType !== 'index' && showLimitLines && !priceLimit?.no_limit
@@ -136,7 +140,7 @@ function buildOption(data: MinuteKlineRow[], prevClose: number | undefined, avgP
 	const yMax = scale?.range.max
 	const interval = scale ? (scale.range.max - scale.range.min)
 		/ (scale.range.max - scale.range.min < 10 ** -digits * 4 ? 2 : 4) : undefined
-	if (mode === 'limit' && limits) {
+	if (mode === 'limit' && limits && !estimatedEtfLimits(assetType, priceLimit)) {
 		markLineData.push(
 			{
 				yAxis: limits.limitUp,
@@ -534,12 +538,13 @@ export function EChartsIntraday({
 					<div className="w-px h-3 bg-border/40" />
 					<button
 						onClick={() => setYMode('limit')}
+						title={estimatedEtfLimits(assetType, priceLimit) ? '缺少 ETF 当日涨跌停价，仅用估算范围缩放，实际行情始终完整显示。' : undefined}
 						className={`px-2.5 py-0.5 text-[10px] font-mono cursor-pointer transition-colors ${yMode === 'limit'
 							? 'bg-accent/20 text-accent'
 							: 'text-muted hover:text-secondary'
 							}`}
 					>
-						涨跌停
+						{estimatedEtfLimits(assetType, priceLimit) ? '参考范围' : '涨跌停'}
 					</button>
 				</div>
 			</div>}

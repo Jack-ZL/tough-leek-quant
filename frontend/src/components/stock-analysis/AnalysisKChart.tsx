@@ -52,6 +52,7 @@ interface Props {
 	onDateClick?: (date: string) => void
 	/** 切换标的时重置视口/悬浮状态(通常传 symbol) */
 	scopeKey?: string
+	precision?: number
 	height?: number
 	className?: string
 }
@@ -69,6 +70,7 @@ export function AnalysisKChart({
 	ranges,
 	onDateClick,
 	scopeKey,
+	precision = 2,
 	height = 460,
 	className,
 }: Props) {
@@ -79,8 +81,8 @@ export function AnalysisKChart({
 	const [hoveredKey, setHoveredKey] = useState<string | null>(null)
 
 	const model = useMemo(() => buildAnalysisChartModel({
-		rows, levels, series, seriesDates, activeTypes, pivotRank, hoveredKey, markers, ranges,
-	}), [rows, levels, series, seriesDates, activeTypes, pivotRank, hoveredKey, markers, ranges])
+		rows, levels, series, seriesDates, activeTypes, pivotRank, hoveredKey, markers, ranges, precision,
+	}), [rows, levels, series, seriesDates, activeTypes, pivotRank, hoveredKey, markers, ranges, precision])
 
 	const paneHeights = useMemo(() => plotPaneHeights(height, 1), [height])
 	const scope = `${scopeKey ?? ''}:${model.rows[0]?.date ?? ''}:${model.rows.length}`
@@ -167,7 +169,7 @@ export function AnalysisKChart({
 				series={model.series}
 				height={height}
 				paneHeights={paneHeights}
-				pricePrecision={2}
+				pricePrecision={precision}
 				visibleBars={VISIBLE_BARS}
 				rightOffsetPixels={ANALYSIS_LABEL_BAND_PX}
 				annotations={model.annotations}
@@ -187,6 +189,7 @@ export function AnalysisKChart({
 			{/* 价位统计面板:把当前开启的点位按"压力 / 支撑"结构化列出 */}
 			{levels && (
 				<LevelOverview
+					precision={precision}
 					levels={levels}
 					activeTypes={activeTypes}
 					pivotRank={pivotRank}
@@ -201,8 +204,9 @@ export function AnalysisKChart({
 
 // ===== 价位统计面板(图表下方,结构化文本展示) =====
 function LevelOverview({
-	levels, activeTypes, pivotRank, close, hoveredKey, onHover,
+	levels, activeTypes, pivotRank, close, hoveredKey, onHover, precision,
 }: {
+	precision: number
 	levels: Record<LevelType, PriceLevel[]>
 	activeTypes: Set<LevelType>
 	pivotRank: 1 | 2 | 3
@@ -241,7 +245,7 @@ function LevelOverview({
 
 	const Row = ({ point }: { point: PriceLevel }) => {
 		const color = LEVEL_GROUPS.find(group => group.key === point.type)?.color ?? theme.text
-		const key = levelKey(point.type, point.value)
+		const key = levelKey(point.type, point.value, precision)
 		const hit = hoveredKey === key
 		const dim = hoveredKey != null && !hit
 		return (
@@ -257,7 +261,7 @@ function LevelOverview({
 					transform: hit ? 'scale(1.5)' : 'scale(1)'
 				}} />
 				<span className={`text-[11px] w-24 shrink-0 truncate ${hit ? 'text-foreground font-medium' : 'text-secondary'}`}>{point.label}</span>
-				<span className={`text-[11px] font-mono ${hit ? 'text-foreground font-bold' : 'text-foreground'}`}>{point.value.toFixed(2)}</span>
+				<span className={`text-[11px] font-mono ${hit ? 'text-foreground font-bold' : 'text-foreground'}`}>{point.value.toFixed(precision)}</span>
 				<span className="text-[9px] font-mono text-muted">{fmtPct(point.value)}</span>
 			</div>
 		)
@@ -268,7 +272,7 @@ function LevelOverview({
 			{/* 当前价 */}
 			<div className="sm:col-span-2 flex items-center gap-2 pb-1 border-b border-border/30 mb-0.5">
 				<span className="text-[10px] text-muted">当前价</span>
-				<span className="text-xs font-mono font-medium text-foreground">{cur.toFixed(2)}</span>
+				<span className="text-xs font-mono font-medium text-foreground">{cur.toFixed(precision)}</span>
 			</div>
 			{/* 压力位(从近到远,即从低到高)倒序展示:最高的在最上 */}
 			{resistances.length > 0 && (

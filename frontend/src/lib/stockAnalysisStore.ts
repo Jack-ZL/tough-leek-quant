@@ -1,6 +1,6 @@
 import {useSyncExternalStore} from 'react'
 // P1-11: DataQuality 数据体检类型随 meta 事件下发、随报告落库
-import {api, friendlyStreamError, type AiVerdict, type DataQuality, type PriceLevel, type LevelType} from './api'
+import {api, friendlyStreamError, type AiStockReport, type AiVerdict, type DataQuality, type PriceLevel, type LevelType} from './api'
 
 /**
  * AI 个股分析 —— 全局任务/报告 store(与 aiReportStore 解耦、并行存在)。
@@ -44,24 +44,7 @@ export interface ActiveTask {
 	dismissed?: boolean
 }
 
-export interface HistoryReport {
-	id: string
-	symbol: string
-	name: string
-	focus: string
-	content: string
-	summary?: string
-	close?: number | null
-	levels?: Record<LevelType, PriceLevel[]>
-	verdict?: AiVerdict | null
-	/** 数据体检快照 (P1-11): 历史回看时复现徽章 */
-	quality?: DataQuality | null
-	/** P1-15 模型归属: 生成该报告时用的模型/档案 (老报告无此字段) */
-	model?: string
-	provider?: string
-	profile_id?: string
-	created_at: string
-}
+export type HistoryReport = AiStockReport
 
 /** 研判方向的展示色调 (A 股习惯: 红多绿空; 中性用弱色) */
 export function verdictTone(direction?: string): 'bull' | 'bear' | 'neutral' {

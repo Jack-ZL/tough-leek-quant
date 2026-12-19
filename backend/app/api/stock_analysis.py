@@ -24,14 +24,14 @@ from app.indicators.levels import compute_levels, summarize_levels
 from app.market_time import cn_today
 from app.services import stock_reports
 from app.services.ndjson_heartbeat import with_heartbeat
-from app.services.stock_analyzer import analyze_stock_stream, load_kline_window
+from app.services.stock_analyzer import LEVEL_DAYS, _clean_rows, analyze_stock_stream, level_window
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/stock-analysis", tags=["stock-analysis"])
 
 
-def _to_float_list(series: pl.Series) -> list:
+def _to_float_list(series: pl.Series, precision: int) -> list:
     """polars Series → JSON 安全的 float 列表(null/NaN → None)。"""
     out: list = []
     for v in series.to_list():
@@ -40,13 +40,13 @@ def _to_float_list(series: pl.Series) -> list:
             continue
         try:
             f = float(v)
-            out.append(round(f, 2) if math.isfinite(f) else None)
+            out.append(round(f, precision) if math.isfinite(f) else None)
         except (TypeError, ValueError):
             out.append(None)
     return out
 
 
-def _build_series(df: pl.DataFrame) -> dict:
+def _build_series(df: pl.DataFrame, precision: int = 2) -> dict:
     """提取带状指标(布林带 / Keltner通道 / ATR止损)的每日时间序列。
 
     这些指标的本质是"每日一条线",随 MA/ATR/σ 漂移,画成曲线才能体现通道形态。
@@ -71,9 +71,9 @@ def _build_series(df: pl.DataFrame) -> dict:
     # 布林带(上/下/中轨;中轨 = MA20,数据层已预计算)
     if "boll_upper" in df.columns and "boll_lower" in df.columns:
         out["boll"] = {
-            "upper": _to_float_list(df["boll_upper"]),
-            "lower": _to_float_list(df["boll_lower"]),
-            "mid": _to_float_list(df["ma20"]) if "ma20" in df.columns else None,
+            "upper": _to_float_list(df["boll_upper"], precision),
+            "lower": _to_float_list(df["boll_lower"], precision),
+            "mid": _to_float_list(df["ma20"], precision) if "ma20" in df.columns else None,
         }
 
     # Keltner 通道三档(需要 ATR)
@@ -84,8 +84,8 @@ def _build_series(df: pl.DataFrame) -> dict:
 
         def _channel(ma: pl.Series, n: float) -> dict:
             return {
-                "upper": _to_float_list(ma + n * atr),
-                "lower": _to_float_list(ma - n * atr),
+                "upper": _to_float_list(ma + n * atr, precision),
+                "lower": _to_float_list(ma - n * atr, precision),
             }
 
         if "ma20" in df.columns:
@@ -97,8 +97,8 @@ def _build_series(df: pl.DataFrame) -> dict:
 
         # ATR 止损/止盈: close ± 2×ATR(跟随行情漂移的动态止损线)
         out["atr"] = {
-            "stop_loss": _to_float_list(close - 2 * atr),
-            "take_profit": _to_float_list(close + 2 * atr),
+            "stop_loss": _to_float_list(close - 2 * atr, precision),
+            "take_profit": _to_float_list(close + 2 * atr, precision),
         }
 
     return out
@@ -108,7 +108,7 @@ def _build_series(df: pl.DataFrame) -> dict:
 def get_levels(
     request: Request,
     symbol: str = Query(..., description="标的代码,如 000001.SZ"),
-    days: int = Query(120, ge=30, le=500, description="计算样本天数"),
+    days: int = Query(LEVEL_DAYS, ge=30, le=500, description="最近 N 个交易日，历史不足时取实际可用日 K"),
 ):
     """计算 11 类关键价位(成交密集区压力支撑 / 枢轴点 / 前高前低 /
     布林带 / Keltner短中长 / ATR止损 / 缺口 / 斐波那契 / 整数关口)。
@@ -133,25 +133,33 @@ def get_levels(
     # 符号集里), 于是会去读 **A 股** enriched 存储 → 空帧 → 图表 markLine 全空且
     # summary 显示「无数据」。看起来像「没同步」, 实际是**读错了表**,
     # 用户去点同步按钮永远修不好。与 AI 链路共用同一个分派点。
-    df = load_kline_window(repo, symbol, days, end=end)
+    # 0.5.3 的 level_window 口径: 按日期去重 (同一交易日多次落库取最后一条)
+    # 后截最近 ``days`` 根交易日 —— /levels 与 AI 链路共用同一截断口径,
+    # tests/test_analysis_window 钉住图表/meta/assistant 的交易日完全一致。
+    # 显式传 end 保住本模块 cn_today() 的 monkeypatch 缝隙 (见上)。
+    df = level_window(repo, symbol, end=end, days=days)
     if df.is_empty():
         return {"levels": {"sr": [], "pivot": [], "extreme": [],
                            "boll": [], "keltner_s": [], "keltner_m": [], "keltner_l": [],
                            "atr_stop": [], "gap": [], "fib": [], "round": []},
                 "close": None, "summary": "无数据", "symbol": symbol,
-                "dates": [], "series": {}}
+                "dates": [], "series": {}, "rows": [], "level_days": 0}
 
-    levels = compute_levels(df)
+    asset_type = repo.resolve_asset_type(symbol)
+    levels = compute_levels(df, asset_type)
     close = float(df.tail(1)["close"][0]) if "close" in df.columns else None
     # 日期 + 带状曲线序列(供前端画 Keltner/ATR/布林带曲线)
     dates = df["date"].to_list()
-    series = _build_series(df)
+    series = _build_series(df, 3 if asset_type == "etf" else 2)
     return {
         "levels": levels,
         "close": close,
-        "summary": summarize_levels(levels, close),
+        "summary": summarize_levels(levels, close, asset_type),
+        "asset_type": asset_type,
         "symbol": symbol,
         "dates": [str(d) for d in dates],
+        "level_days": df.height,
+        "rows": _clean_rows(df, ["date", "open", "high", "low", "close", "volume", "amount", "change_pct"]),
         "series": series,
     }
 
@@ -225,6 +233,7 @@ def save_report(request: Request, req: SaveReportRequest):
     """保存一条报告。"""
     report = stock_reports.save_report({
         "symbol": req.symbol,
+        "asset_type": request.app.state.repo.resolve_asset_type(req.symbol),
         "name": req.name,
         "focus": req.focus,
         "content": req.content,

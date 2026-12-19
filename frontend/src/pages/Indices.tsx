@@ -173,6 +173,10 @@ export function Indices() {
 			for (const key of src.invalidateKeys) qc.invalidateQueries({ queryKey: key })
 		},
 	})
+	// 适配器返回 unknown (跨市场), CN 源带自定义源覆盖统计; 有则展示待核实提示
+	const syncCoverage = (syncDaily.data as {
+		custom_coverage?: { missing_symbol_days?: number; earliest_gap?: string; missing?: number; received?: number; requested?: number }
+	} | undefined)?.custom_coverage
 
 	const quoteBySymbol = useMemo(() => {
 		const m = new Map<string, any>()
@@ -258,7 +262,7 @@ export function Indices() {
 						))}
 					</div>
 				}
-				right={
+				right={<div className="flex min-w-0 flex-wrap items-center justify-end gap-2">
 					<button
 						type="button"
 						onClick={() => syncDaily.mutate()}
@@ -270,7 +274,14 @@ export function Indices() {
 							<RefreshCw aria-hidden="true" className="size-3.5" />}
 						{src.syncLabel}
 					</button>
-				}
+					{syncDaily.isError && <span role="alert" className="text-xs text-danger">{(syncDaily.error as Error).message}</span>}
+					{!!syncCoverage?.missing_symbol_days && <span role="status" className="text-xs text-warning">
+						指数日 K 还有 {syncCoverage.missing_symbol_days} 条待核实，最早 {syncCoverage.earliest_gap}
+					</span>}
+					{!!syncCoverage?.missing && <span role="status" className="text-xs text-warning">
+						自定义源返回 {syncCoverage.received}/{syncCoverage.requested} 只
+					</span>}
+				</div>}
 			/>
 
 			<div className="grid min-h-0 flex-1 grid-cols-1 content-start gap-3 overflow-auto p-3 md:px-5 lg:grid-cols-[15rem_minmax(0,1fr)]">

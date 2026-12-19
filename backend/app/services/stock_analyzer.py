@@ -5,7 +5,7 @@
   拼装客观技术分析系统提示词 → 流式调用 LLM → 逐 chunk 吐给前端。
 
 与 financial_analyzer.py 的区别(刻意区分,非复用):
-  - 角色:客观技术分析师(非 CFA 财务分析师)
+  - 角色:整理技术指标及行情的 AI 助手
   - 数据源:K 线 + 技术指标为主,财务表为辅(财务分析以财务表为主)
   - 输出框架:技术面→基本面→财务面→消息面(四维),落点是客观技术状态与风险提示
     (财务分析的落点是财务质量评级)。注意:本服务不输出买卖建议、操作指令。
@@ -27,14 +27,18 @@ from app.indicators.levels import compute_levels, summarize_levels
 from app.market import Market, infer_market, rules_for
 from app.market_time import cn_today, market_today
 from app.services.financial_sync import get_financial_df
+from app.services.financial_versions import ReportConflictError, select_reports
 from app.services.market_guardrail import guardrail_prompt, prompt_market_label
 
 logger = logging.getLogger(__name__)
 
-# 注入最近多少根日 K(技术面分析样本)
-_KLINE_WINDOW = 90
-# 注入财务表的最近期数
-_MAX_PERIODS = 4
+# 关键价位共用此窗口。给模型的原始明细仍限制为 90 行，避免增加上下文消耗。
+LEVEL_DAYS = 250
+_PROMPT_BARS = 90
+
+# 兼容旧引用/测试 (tests/test_levels_market_dispatch.py): AI 链路截断口径。
+# 0.5.3 起关键价位窗口扩到 LEVEL_DAYS, 该别名随之指向同一常量。
+_KLINE_WINDOW = LEVEL_DAYS
 
 
 # ================================================================
@@ -95,9 +99,10 @@ def load_kline_window(repo, symbol: str, days: int, end: date | None = None) -> 
     """按市场分派读取 ``[end - days*2, end]`` 的日 K, **不做 tail 截断**。
 
     ``days * 2`` 是「日历天 → 交易日」的既有换算 (多取一些保证交易日够)。
-    截断刻意留给调用方: 「要多少根」是调用方的口径 —— AI 链路固定
-    ``_KLINE_WINDOW``, 而 ``/api/stock-analysis/levels`` 由查询参数 ``days``
-    决定且历史上不截断 (加截断会改变 A 股既有行为)。
+    截断刻意留给调用方: 「要多少根」是调用方的口径 —— AI 链路与
+    ``/api/stock-analysis/levels`` 都经 :func:`level_window` 按日期去重后 tail
+    (AI 链路固定 ``LEVEL_DAYS``, /levels 由查询参数 ``days`` 决定,
+    见 tests/test_analysis_window.py 与 tests/test_levels_market_dispatch.py)。
 
     ``end`` 缺省时按 :data:`_TODAY_BY_MARKET` 取**该市场**的「今天」;
     显式传 ``end`` 是给已有 monkeypatch 缝隙的调用方用的
@@ -126,6 +131,19 @@ def load_kline_window(repo, symbol: str, days: int, end: date | None = None) -> 
     return loader(repo, symbol, start, end)
 
 
+def level_window(repo, symbol: str, end: date | None = None, days: int = LEVEL_DAYS) -> pl.DataFrame:
+    """统一使用日线仓库的同一价格基准。自然日回溯仅用于预取，按交易日截尾。
+
+    读取走 :func:`load_kline_window` 的市场分派 (港股读 ``kline_hk_enriched``,
+    ETF/指数按资产类型分流), 再按日期去重后截最近 ``days`` 根交易日。
+    ``end=None`` 时按 :data:`_TODAY_BY_MARKET` 取该市场的「今天」。
+    """
+    df = load_kline_window(repo, symbol, days, end=end)
+    if df is None or df.is_empty():
+        return pl.DataFrame()
+    return df.sort("date").unique("date", keep="last", maintain_order=True).tail(days)
+
+
 def _load_kline(repo, symbol: str) -> pl.DataFrame:
     """读取该标的最近 N 根日 K(已含技术指标 / 信号)。
 
@@ -138,10 +156,7 @@ def _load_kline(repo, symbol: str) -> pl.DataFrame:
     ``/levels`` 曾经自己写一遍 ``get_daily_asset(resolve_asset_type(...))``,
     于是港股图表 markLine 静默为空 (读错表), 见 ``docs/hk-market-plan.md`` §9。
     """
-    df = load_kline_window(repo, symbol, _KLINE_WINDOW)
-    if df.is_empty():
-        return df
-    return df.tail(_KLINE_WINDOW)
+    return level_window(repo, symbol)
 
 
 def _clean_rows(df: pl.DataFrame, keep_cols: list[str]) -> list[dict]:
@@ -169,14 +184,16 @@ def _clean_rows(df: pl.DataFrame, keep_cols: list[str]) -> list[dict]:
 
 
 def _clean_fin_rows(df: pl.DataFrame) -> list[dict]:
-    """DataFrame → JSON 安全的 dict 列表(NaN/Inf → null,去掉重复回传的 symbol)。"""
+    """DataFrame → JSON 安全的 dict 列表(NaN/Inf → null,date→ISO 串,去掉重复回传的 symbol)。"""
     rows = []
     for rec in df.to_dicts():
         clean = {}
         for k, v in rec.items():
             if k == "symbol":
                 continue
-            if isinstance(v, float):
+            if isinstance(v, date):
+                clean[k] = v.isoformat()
+            elif isinstance(v, float):
                 clean[k] = None if not math.isfinite(v) else v
             else:
                 clean[k] = v
@@ -192,16 +209,7 @@ def _load_financials_cn(data_dir: Path, symbol: str) -> dict[str, list[dict]]:
     """
     out: dict[str, list[dict]] = {}
     for table in ("metrics", "income"):
-        df = get_financial_df(data_dir, table)
-        if df.is_empty():
-            out[table] = []
-            continue
-        df = df.filter(pl.col("symbol") == symbol)
-        if df.is_empty():
-            out[table] = []
-            continue
-        if "period_end" in df.columns:
-            df = df.sort("period_end", descending=True).head(2)  # 只取最近 2 期
+        df = select_reports(get_financial_df(data_dir, table), symbol, table, 2).reverse()
         out[table] = _clean_fin_rows(df)
     return out
 
@@ -275,7 +283,7 @@ def _load_financials(data_dir: Path, symbol: str) -> dict[str, list[dict]]:
 #: ``{MARKET_LABEL}`` 是**唯一**的市场占位符, 由 ``_build_system_prompt`` 用
 #: ``market_guardrail.prompt_market_label`` 填充。用 ``str.replace`` 而不是
 #: ``str.format``: 正文里有大量 Markdown 花括号风险, replace 不需要转义。
-_SYSTEM_PROMPT_HEAD_TMPL = """你是一位拥有 15 年{MARKET_LABEL}一线研究经验的技术分析分析师,擅长从 K 线、量价、关键价位与基本面交叉验证中客观解读个股的技术状态。你的任务是:基于提供的个股数据,产出一份**客观、中立、不包含任何买卖或操作建议**的技术分析报告。
+_SYSTEM_PROMPT_HEAD_TMPL = """你是一位拥有 15 年{MARKET_LABEL}一线研究经验的技术分析分析师,擅长从 K 线、量价、关键价位与基本面交叉验证中客观解读个股的技术状态。不得推荐具体证券、预测收益或提供个人买卖时机。你的任务是:基于提供的个股数据,产出一份**客观、中立、不包含任何买卖或操作建议**的技术分析报告。
 
 ## 核心红线(务必遵守)
 
@@ -324,8 +332,9 @@ _SYSTEM_PROMPT_HEAD_TMPL = """你是一位拥有 15 年{MARKET_LABEL}一线研�
 
 """
 
-# 第 5 节双变体: 联网可用时要求「来源+日期+[消息]/[推断] 双标签+价量交叉验证」,
-# 不可用时维持价量异动推断。由 ai_provider.web_search_supported() 在调用时选择,
+# 第 5 节双变体: 联网可用时要求「来源+日期+[消息]/[推断] 双标签+价量交叉验证」;
+# 不可用时按 0.5.3 合规口径只陈述实际量价变化, 不凭量价推断未公开消息。
+# 由 ai_provider.web_search_supported() 在调用时选择,
 # 避免模型拿到与实际能力矛盾的指令 (如声称有搜索却检索不到)。
 _NEWS_SECTION_SEARCH = """### 5. 📰 消息面(联网搜索)
 你已启用联网搜索,可检索该股相关新闻/公告。规则:
@@ -340,12 +349,8 @@ _NEWS_SECTION_SEARCH = """### 5. 📰 消息面(联网搜索)
 
 """
 
-_NEWS_SECTION_OFFLINE = """### 5. 📰 消息面(价量异动推断)
-**注意:当前模型未启用联网搜索,无直接新闻数据输入。** 请基于 K 线的**异动信号**进行客观推断(如:
-- 涨停/连板/炸板 → 可能存在利好或资金关注
-- 放量暴跌 → 可能存在未公开扰动
-- 突破放量 → 可能存在催化剂
-明确标注"[推断]",告诉读者这是基于价量的客观推测。若无明显异动,直说"近期价量平稳,无明显异动信号"。
+_NEWS_SECTION_OFFLINE = """### 5. 量价异动与数据局限
+只列出实际发生的涨跌、成交变化及日期。未提供直接新闻来源时说明原因未知，不能凭量价推断未公开信息、特定资金动向或政策消息。
 
 """
 
@@ -447,6 +452,7 @@ def _build_user_prompt(
     symbol: str,
     focus: str,
     asset_type: str = "stock",
+    level_days: int = LEVEL_DAYS,
     paper_positions: list[dict] | None = None,
     raw_close: float | None = None,
     web_search: bool = False,
@@ -454,13 +460,14 @@ def _build_user_prompt(
     quality_context: str = "",
     market: Market | str | None = Market.CN,
 ) -> str:
-    """构建用户消息:标的 + 价位摘要 + 技术指标 JSON + 财务摘要 + 关注点 (+ 虚拟持仓)。
+    """构建用户消息:标的 + 价位摘要 + 技术指标 JSON + 财务摘要 + 关注点。
 
     asset_type 用于区分无财务数据时的文案:指数/ETF 无财务是常态,不走 Free 文案。
     web_search 与系统提示词第 5 节变体保持一致(联网时消息面提示改为结合搜索结果)。
     scorecard_context (P0-7): AI 历史战绩块, 空串不注入; 放用户提示词的原因同
     market_recap._build_user_prompt (自定义系统提示词快照会覆盖注入)。
     quality_context (P1-11): 数据体检块, 空串不注入; 同上放用户提示词。
+    level_days: 关键价位计算窗口的交易日数 (0.5.3 起与喂给模型的节选行数解耦)。
     market (PR4 f3 / PR5): 决定两处财务口径 —— ① 有数据时那句金额单位说明
     (A 股「单位为元」, 港股「编报币种原值」, 见 :data:`_MARKET_FIN_DATA_LINE`);
     ② 无数据时的兜底文案 (A 股「Free 模式或尚未同步」, 港股「需单独同步港股财务表」)。
@@ -469,14 +476,15 @@ def _build_user_prompt(
     news_hint = (
         "消息面维度可结合联网检索到的相关新闻/公告与价量异动交叉验证。"
         if web_search
-        else "消息面维度基于价量异动推断即可。"
+        else "仅说明观察到的量价变化，消息原因未知。"
     )
     parts: list[str] = [
         f"标的标准代码: {symbol}",
-        f"关键价位概览: {summarize_levels(levels, close)}",
+        f"关键价位按最近 {level_days} 个交易日的日 K 计算。{summarize_levels(levels, close, asset_type)}",
         "",
+        "日线 change_pct 为小数（0.04 表示 4%），turnover_rate 为百分点（5 表示 5%）。",
         "以下是该标的最近日 K 数据(JSON,含 OHLCV 与已计算的技术指标。"
-        f"最近 {_KLINE_WINDOW} 个交易日,升序):",
+        f"最近 {len(kline_tail)} 个交易日,升序。价位沿用上面的完整窗口，不要按节选重算):",
         "```json",
         json.dumps(kline_tail, ensure_ascii=False),
         "```",
@@ -501,7 +509,7 @@ def _build_user_prompt(
     elif asset_type == "etf":
         parts.extend([
             "",
-            "(该标的为 ETF: 场内基金无上市公司财务报表、股本与涨跌停口径。"
+            "(该标的为 ETF: 场内基金没有上市公司的财务报表和股本。涨跌幅限制和当日回转资格按交易所公布的基金名单判断。"
             "请按系统提示词第 4 节的说明,在基本面/财务面维度明确这是 ETF 常态,"
             "不要编造公司财务数字,也不要写成「财务接入中」;"
             f"{news_hint})",
@@ -539,7 +547,7 @@ _KLINE_KEEP_COLS = [
     "boll_upper", "boll_mid", "boll_lower",
     "atr_14", "vol_ratio_5d", "turnover_rate",
     "consecutive_limit_ups",
-    # 信号类(布尔)——只挑对消息面推断有用的几个
+    # 信号类(布尔)——只保留量价异动相关指标
     "signal_limit_up", "signal_broken_limit_up", "signal_macd_golden",
     "signal_macd_dead", "signal_ma_golden_5_20", "signal_volume_surge",
     "signal_boll_breakout_upper", "signal_boll_breakdown_lower",
@@ -578,14 +586,18 @@ async def analyze_stock_stream(
         return
 
     # 2. 价位计算(基于 K 线)
-    levels = compute_levels(df)
+    asset_type = repo.resolve_asset_type(symbol)
+    levels = compute_levels(df, asset_type)
     close = float(df.tail(1)["close"][0]) if "close" in df.columns else None
 
     # 3. 财务(辅助)。ETF/指数无公司报表, 跳过扫描, 由提示词走对应常态文案。
     # market 由 symbol 唯一决定, 供财务读取分派与提示词护栏共用 (PR4 f3)。
     market = infer_market(symbol)
-    asset_type = repo.resolve_asset_type(symbol)
-    fins = {} if asset_type in {"etf", "index"} else _load_financials(data_dir, symbol)
+    try:
+        fins = {} if asset_type in {"etf", "index"} else _load_financials(data_dir, symbol)
+    except ReportConflictError as exc:
+        yield json.dumps({"type": "error", "message": str(exc)}, ensure_ascii=False)
+        return
 
     # 3.5 数据体检 (P1-11): 对即将喂给 AI 的同一份 df/fins 打分。
     # fail-open — 体检自身任何异常都不影响分析主流程 (quality=None 不注入)。
@@ -623,7 +635,8 @@ async def analyze_stock_stream(
     yield json.dumps({
         "type": "meta",
         "symbol": symbol,
-        "summary": summarize_levels(levels, close),
+        "summary": f"关键价位 · {df.height} 个交易日 · {summarize_levels(levels, close, asset_type)}",
+        "level_days": df.height,
         "levels": levels,
         "close": close,
         # P1-11: 体检结果随 meta 下发, 前端显示等级徽章并随报告落库
@@ -665,14 +678,18 @@ async def analyze_stock_stream(
             scorecard_ctx = ""
         if scorecard_ctx:
             audit_inputs.append(ai_audit.add_input(data_dir, audit_id, "scorecard", scorecard_ctx))
-        user_prompt = _build_user_prompt(kline_tail, fins, levels, close, symbol, focus,
+        # 0.5.3: 关键价位按完整 LEVEL_DAYS 窗口计算, 喂给模型的明细只节选最近
+        # _PROMPT_BARS 根 (审计与数字白名单仍覆盖完整窗口, 价位引用不缺出处)。
+        prompt_bars = _clean_rows(df.tail(_PROMPT_BARS), _KLINE_KEEP_COLS)
+        user_prompt = _build_user_prompt(prompt_bars, fins, levels, close, symbol, focus,
                                          asset_type=asset_type, paper_positions=paper_positions,
                                          raw_close=raw_close, web_search=search_on,
                                          scorecard_context=scorecard_ctx,
                                          # P1-11 数据体检块 (无问题时空串不注入)
                                          quality_context=ai_data_quality.prompt_block(quality),
                                          # PR4 f3 市场护栏: 决定「无财务数据」兜底文案
-                                         market=market)
+                                         market=market,
+                                         level_days=df.height)
         # 机器人等平台可追加长度限制提示 (默认空, 前端调用行为不变)
         user_content = user_prompt + length_hint
 
@@ -720,9 +737,9 @@ async def analyze_stock_stream(
                 pass
             yield line
 
-    except Exception as e:
-        logger.exception("AI stock analysis failed for %s: %s", symbol, e)
-        yield json.dumps({"type": "error", "message": f"AI 分析失败: {e}"}, ensure_ascii=False)
+    except Exception as e:  # noqa: BLE001
+        logger.warning("AI report failed (%s)", type(e).__name__)
+        yield json.dumps({"type": "error", "message": "AI 分析失败，请核对模型、密钥及连接设置"}, ensure_ascii=False)
         return
 
     if not got_content:

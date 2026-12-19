@@ -1,5 +1,5 @@
 /** 扩展专用端点和查询键；原模拟仓继续复用 lib/api 与 QK.paper*。 */
-import {ApiError} from '@/lib/api'
+import { ApiError } from '@/lib/api'
 
 export interface ExecutionSource {
 	strategy_id?: string
@@ -19,6 +19,10 @@ export interface ExecutionSnapshot {
 	max_positions: number
 	max_exposure_pct: number
 	position_sizing: string
+	fixed_budget?: number
+	timing_label?: string
+	entry_label?: string
+	exit_label?: string
 	initial_capital: number
 	fees: { commission_pct: number; stamp_tax_pct: number; slippage_bps: number }
 }
@@ -48,7 +52,7 @@ async function request<T>(account: string, endpoint: string, method = 'GET', bod
 	const timeout = window.setTimeout(() => controller.abort(), 30_000)
 	try {
 		const response = await fetch(`/api/custom/paper-execution/${endpoint}?account=${encodeURIComponent(account)}`, {
-			method, headers: body === undefined ? undefined : {'Content-Type': 'application/json'},
+			method, headers: body === undefined ? undefined : { 'Content-Type': 'application/json' },
 			body: body === undefined ? undefined : JSON.stringify(body), signal: controller.signal,
 		})
 		const payload = await response.json().catch(() => null)
@@ -80,7 +84,7 @@ export const executionApi = {
 		}),
 	enabled: (account: string, enabled: boolean) => request<{
 		binding: ExecutionBinding
-	}>(account, 'enabled', 'POST', {enabled}),
+	}>(account, 'enabled', 'POST', { enabled }),
 }
 
 /** 接受完整回测结果或配置；大体量交易记录不发给后端。 */
@@ -90,5 +94,5 @@ export function sourceFromReport(value: unknown): ExecutionSource {
 	if (report.error) throw new Error('失败的回测结果不能用于跟单')
 	const config = (report.config ?? report) as Record<string, unknown>
 	if (!config || typeof config !== 'object' || Array.isArray(config) || typeof config.strategy_id !== 'string') throw new Error('回测配置缺少策略 ID')
-	return {config, strategy_info: report.strategy_info as Record<string, unknown> | undefined, label: '导入的回测配置'}
+	return { config, strategy_info: report.strategy_info as Record<string, unknown> | undefined, label: '导入的回测配置' }
 }

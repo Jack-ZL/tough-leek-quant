@@ -20,6 +20,7 @@ from app.price_limits import (
     polars_is_risk_warning_name,
     polars_limit_price,
     polars_price_limit_pct,
+    polars_tick_scale,
 )
 from app.services import watchlist
 from app.services.watchlist_blk import import_watchlist_blk
@@ -139,12 +140,17 @@ def _with_names(rows: list[dict], request: Request) -> list[dict]:
     try:
         # 股票 + ETF 名称统一由 repo.get_name_map 解析, 自选列表可混合持有;
         # 港股名称走港股维表 (见 _name_map_with_hk)。
-        name_by_symbol = _name_map_with_hk(
-            request.app.state.repo, [r.get("symbol") for r in rows]
-        )
-        if not name_by_symbol:
-            return rows
-        return [{**row, "name": name_by_symbol.get(row.get("symbol"))} for row in rows]
+        repo = request.app.state.repo
+        name_by_symbol = _name_map_with_hk(repo, [r.get("symbol") for r in rows])
+        resolve = getattr(repo, "resolve_asset_type", None)
+        return [
+            {
+                **row,
+                "name": name_by_symbol.get(row["symbol"], row.get("name")),
+                **({"asset_type": resolve(row["symbol"])} if resolve else {}),
+            }
+            for row in rows
+        ]
     except Exception as e:  # noqa: BLE001
         logger.debug("attach watchlist names failed: %s", e)
         return rows
@@ -805,9 +811,8 @@ def watchlist_enriched(
         .alias("quote_delay_minutes")
     )
 
-    # 涨跌停价 (交易所整数分半进位口径, 仅股票): prev_close/名称已在行上, 对自选的
-    # 几十~几百行向量化现算为亚毫秒级, 不写回 enriched 存储。ETF (跨境/债券 5% 等)
-    # 与指数的涨跌幅规则不在 price_limits 覆盖内, 置 null 由前端渲染 "—"。
+    # 涨跌停价: 股票和 ETF 各自按报价日期与最小价位计算 (读时向量化现算, 不写回
+    # enriched 存储); 指数与港股不显示涨跌停价, 置 null 由前端渲染 "—"。
     as_of_date = as_of if isinstance(as_of, date) else None
     if as_of_date is None and as_of:
         try:
@@ -815,26 +820,28 @@ def watchlist_enriched(
         except ValueError:
             as_of_date = None
     if {"symbol", "prev_close", "name", "asset_type"}.issubset(df.columns) and as_of_date is not None:
+        quote_date = pl.col("date").cast(pl.Date, strict=False) if "date" in df.columns else pl.lit(None)
+        fallback = pl.when(pl.col("asset_type") == "etf").then(pl.lit(etf_date)).otherwise(pl.lit(cache_date))
         pct = polars_price_limit_pct(
             pl.col("symbol"),
-            pl.lit(as_of_date),
+            pl.coalesce(quote_date, fallback.cast(pl.Date, strict=False), pl.lit(as_of_date)),
             polars_is_risk_warning_name(pl.col("name")),
         )
         # 🔴 港股排除: 港股无涨跌停制度, 而 polars_price_limit_pct 只认 A 股规则 ——
         # 拿它算 .HK 会得出一个「看起来对」的 ±10% 限价 (CONTRIBUTING §3 要拦的形状)。
         # 港股行限价列保持 null, 前端渲染 "—"。
-        stock_with_prev = (
-            (pl.col("asset_type") == "stock")
+        priced = (
+            pl.col("asset_type").is_in(["stock", "etf"])
             & pl.col("prev_close").is_not_null()
             & ~pl.col("symbol").is_in(hk_symbols)
         )
         df = df.with_columns(
-            pl.when(stock_with_prev)
-            .then(polars_limit_price(pl.col("prev_close"), pct, up=True))
+            pl.when(priced)
+            .then(polars_limit_price(pl.col("prev_close"), pct, up=True, scale=polars_tick_scale()))
             .otherwise(None)
             .alias("limit_up_price"),
-            pl.when(stock_with_prev)
-            .then(polars_limit_price(pl.col("prev_close"), pct, up=False))
+            pl.when(priced)
+            .then(polars_limit_price(pl.col("prev_close"), pct, up=False, scale=polars_tick_scale()))
             .otherwise(None)
             .alias("limit_down_price"),
         )

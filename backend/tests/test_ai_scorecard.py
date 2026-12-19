@@ -517,10 +517,12 @@ def test_save_report_triggers_lazy_settle(env, monkeypatch):
 
     req = api.SaveReportRequest(symbol="600014.SH", content="正文",
                                 verdict={"ok": True, "direction": "看多", "reason": "r"})
-    request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(repo="REPO")))
+    # 0.5.3 起 save_report 会经 repo.resolve_asset_type 落 asset_type, 桩需带该方法
+    repo = SimpleNamespace(resolve_asset_type=lambda _s: "stock")
+    request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(repo=repo)))
     resp = api.save_report(request, req)
     assert resp["ok"] is True
-    assert calls == ["REPO"]
+    assert calls == [repo]
 
     # ok=false 的答题卡不触发结算 (没有方向可记)
     calls.clear()

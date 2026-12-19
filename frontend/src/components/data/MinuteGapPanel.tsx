@@ -16,7 +16,8 @@ import './MinuteGapPanel.css'
 
 const PAGE = 10
 
-export function MinuteGapPanel({ hasCap = true, onJobStart, onReload }: {
+export function MinuteGapPanel({ hasCap = true, onJobStart, onReload, asset = 'stock' }: {
+	asset?: 'stock' | 'etf'
 	hasCap?: boolean
 	onJobStart?: (jobId: string) => void
 	onReload?: (target: Pick<MinuteGapRow, 'symbol' | 'date'>) => void
@@ -26,8 +27,12 @@ export function MinuteGapPanel({ hasCap = true, onJobStart, onReload }: {
 	const [page, setPage] = useState(0)
 
 	const gaps = useQuery({
-		queryKey: QK.minuteGaps,
-		queryFn: () => api.minuteGaps({ limit: 2000 }),
+		queryKey: asset === 'etf' ? QK.etfMinuteGaps : QK.minuteGaps,
+		queryFn: async () => {
+			const report = await api.minuteGaps({ limit: 2000, asset_type: asset })
+			void qc.invalidateQueries({ queryKey: QK.dataStatus })
+			return report
+		},
 		staleTime: 30_000,
 	})
 
@@ -38,7 +43,7 @@ export function MinuteGapPanel({ hasCap = true, onJobStart, onReload }: {
 	}, [all, filter])
 	const repairTargets = useMemo(() => filtered.map(({ symbol, date }) => ({ symbol, date })), [filtered])
 	const repair = useMutation({
-		mutationFn: (targets: typeof repairTargets) => api.repairMinuteGaps(targets),
+		mutationFn: (targets: typeof repairTargets) => asset === 'etf' ? api.repairMinuteGaps(targets, asset) : api.repairMinuteGaps(targets),
 		onSuccess: (result, targets) => {
 			qc.invalidateQueries({ queryKey: QK.pipelineJobs })
 			toast(`已启动 ${targets.length} 条缺口的补拉，可在数据页查看进度`, 'success')
@@ -78,7 +83,7 @@ export function MinuteGapPanel({ hasCap = true, onJobStart, onReload }: {
 					{all.length === 0 ? (
 						<span className="flex items-center gap-1 text-bear">
 							<CheckCircle2 className="h-3.5 w-3.5" />
-							未发现分钟数据缺口
+							{gaps.data?.scanned_dates === 0 ? '暂无可体检的分钟数据' : '未发现分钟数据缺口'}
 						</span>
 					) : (
 						<span className="flex items-center gap-1 text-warning">
@@ -124,8 +129,9 @@ export function MinuteGapPanel({ hasCap = true, onJobStart, onReload }: {
 			)}
 			{all.length > 0 && (
 				<p className="text-[11px] leading-relaxed text-muted">
-					一键补齐处理{filter.trim() ? '当前筛选的' : '已列出的全部'} {filtered.length} 条缺口，按每条记录的股票和交易日补拉，结束后复查。
-					{gaps.data?.truncated && <span className="text-warning"> 本次体检列表已截断，仅处理已列出的记录。</span>}
+					一键补齐处理{filter.trim() ? '当前筛选的' : '已列出的全部'} {filtered.length} 条缺口，按每条记录的标的和交易日补拉，结束后复查。
+					{gaps.data?.truncated &&
+						<span className="text-warning"> 本次体检列表已截断，仅处理已列出的记录。</span>}
 				</p>
 			)}
 
@@ -160,57 +166,57 @@ export function MinuteGapPanel({ hasCap = true, onJobStart, onReload }: {
 							没有匹配的缺口记录，请尝试其他代码或日期。
 						</div>
 					) : (
-					<div className="minute-gap-list rounded-card border border-border/60">
-						<div aria-hidden="true" className="minute-gap-columns rounded-t-card border-b border-border bg-base/50 px-3 py-2 text-[10px] font-medium text-muted">
-							<span>代码</span><span>日期</span>
-							<span className="text-right">实有 / 应有</span><span className="text-right">缺失</span>
-							<span>数据范围</span><span className="text-right">操作</span>
+						<div className="minute-gap-list rounded-card border border-border/60">
+							<div aria-hidden="true" className="minute-gap-columns rounded-t-card border-b border-border bg-base/50 px-3 py-2 text-[10px] font-medium text-muted">
+								<span>代码</span><span>日期</span>
+								<span className="text-right">覆盖 / 应有</span><span className="text-right">缺失</span>
+								<span>数据范围</span><span className="text-right">操作</span>
+							</div>
+							<ul aria-label="分钟数据缺口" className="divide-y divide-border/40">
+								{pageRows.map((g: MinuteGapRow) => (
+									<li
+										key={`${g.symbol}-${g.date}`}
+										className="minute-gap-row px-3 py-2.5 text-[11px] hover:bg-elevated/40"
+									>
+										<div className="minute-gap-identity">
+											<span className="break-all font-mono text-xs text-foreground">{g.symbol}</span>
+											<span className="whitespace-nowrap font-mono text-secondary">{g.date}</span>
+										</div>
+										<dl className="minute-gap-metrics">
+											<div className="minute-gap-metric">
+												<dt className="minute-gap-label text-[10px] text-muted">覆盖 / 应有</dt>
+												<dd className="whitespace-nowrap font-mono text-warning">{g.covered_bars ?? g.actual_bars}/{g.expected_bars}</dd>
+											</div>
+											<div className="minute-gap-metric">
+												<dt className="minute-gap-label text-[10px] text-muted">缺失</dt>
+												<dd className="font-mono text-warning">{g.missing_bars} 根</dd>
+											</div>
+											<div className="minute-gap-metric minute-gap-range">
+												<dt className="minute-gap-label text-[10px] text-muted">数据范围</dt>
+												<dd className="whitespace-nowrap font-mono text-secondary">{g.first_time ?? '—'} ~ {g.last_time ?? '—'}</dd>
+											</div>
+										</dl>
+										<div className="minute-gap-repair flex flex-col items-stretch gap-1">
+											<button
+												type="button"
+												disabled={!hasCap || repair.isPending}
+												onClick={() => repair.mutate([{ symbol: g.symbol, date: g.date }])}
+												className="whitespace-nowrap rounded-btn border border-border px-2 py-1.5 text-[10px] text-secondary hover:border-accent hover:text-accent disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/60"
+											>
+												尝试补齐
+											</button>
+											{onReload && <button
+												type="button"
+												aria-label={`按日重拉 ${g.symbol} ${g.date}`}
+												disabled={!hasCap || repair.isPending}
+												onClick={() => onReload({ symbol: g.symbol, date: g.date })}
+												className="min-h-11 whitespace-nowrap rounded-btn px-2 py-1.5 text-[10px] text-secondary hover:bg-elevated hover:text-foreground disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/60 sm:min-h-0"
+											>按日重拉</button>}
+										</div>
+									</li>
+								))}
+							</ul>
 						</div>
-						<ul aria-label="分钟数据缺口" className="divide-y divide-border/40">
-							{pageRows.map((g: MinuteGapRow) => (
-								<li
-									key={`${g.symbol}-${g.date}`}
-									className="minute-gap-row px-3 py-2.5 text-[11px] hover:bg-elevated/40"
-								>
-									<div className="minute-gap-identity">
-										<span className="break-all font-mono text-xs text-foreground">{g.symbol}</span>
-										<span className="whitespace-nowrap font-mono text-secondary">{g.date}</span>
-									</div>
-									<dl className="minute-gap-metrics">
-										<div className="minute-gap-metric">
-											<dt className="minute-gap-label text-[10px] text-muted">实有 / 应有</dt>
-											<dd className="whitespace-nowrap font-mono text-warning">{g.actual_bars}/{g.expected_bars}</dd>
-										</div>
-										<div className="minute-gap-metric">
-											<dt className="minute-gap-label text-[10px] text-muted">缺失</dt>
-											<dd className="font-mono text-warning">{g.missing_bars} 根</dd>
-										</div>
-										<div className="minute-gap-metric minute-gap-range">
-											<dt className="minute-gap-label text-[10px] text-muted">数据范围</dt>
-											<dd className="whitespace-nowrap font-mono text-secondary">{g.first_time ?? '—'} ~ {g.last_time ?? '—'}</dd>
-										</div>
-									</dl>
-									<div className="minute-gap-repair flex flex-col items-stretch gap-1">
-										<button
-											type="button"
-											disabled={!hasCap || repair.isPending}
-											onClick={() => repair.mutate([{ symbol: g.symbol, date: g.date }])}
-											className="whitespace-nowrap rounded-btn border border-border px-2 py-1.5 text-[10px] text-secondary hover:border-accent hover:text-accent disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/60"
-										>
-											尝试补齐
-										</button>
-										{onReload && <button
-											type="button"
-											aria-label={`按日重拉 ${g.symbol} ${g.date}`}
-											disabled={!hasCap || repair.isPending}
-											onClick={() => onReload({ symbol: g.symbol, date: g.date })}
-											className="min-h-11 whitespace-nowrap rounded-btn px-2 py-1.5 text-[10px] text-secondary hover:bg-elevated hover:text-foreground disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/60 sm:min-h-0"
-										>按日重拉</button>}
-									</div>
-								</li>
-							))}
-						</ul>
-					</div>
 					)}
 
 					{filtered.length > 0 && (
@@ -242,7 +248,8 @@ export function MinuteGapPanel({ hasCap = true, onJobStart, onReload }: {
 				</>
 			)}
 
-			{!hasCap && <p className="text-[11px] text-muted">当前分钟数据源不可用，可查看本地缺口；配置可用数据源后可尝试补齐。</p>}
+			{!hasCap &&
+				<p className="text-[11px] text-muted">当前分钟数据源不可用，可查看本地缺口；配置可用数据源后可尝试补齐。</p>}
 			<p className="border-t border-border/60 pt-3 text-[11px] leading-relaxed text-muted">
 				补拉按所选交易日向当前分钟源请求数据。若源已超出历史窗口或只返回部分时段，剩余缺口会保留在体检结果中。
 			</p>

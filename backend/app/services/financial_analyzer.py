@@ -1,6 +1,6 @@
 """AI 财务分析服务 — 读取个股财务数据 → 构建专业提示词 → 流式调用 LLM。
 
-职责: 拉取单只标的的财务报表与股本表 → 转成紧凑 JSON → 拼装 CFA 分析师级系统提示词
+职责: 拉取单只标的的财务报表与股本表 → 转成紧凑 JSON → 拼装财务分析系统提示词
        → 流式调用 OpenAI 兼容 API → 逐 chunk 吐给前端。
 
 不知道: HTTP、前端、配置持久化。
@@ -11,12 +11,14 @@ import json
 import logging
 import math
 from collections.abc import AsyncIterator, Callable
+from datetime import date, datetime
 from pathlib import Path
 
 import polars as pl
 
 from app.market import Market, infer_market, rules_for
 from app.services.financial_sync import FINANCIAL_TABLES, get_financial_df
+from app.services.financial_versions import ReportConflictError, select_reports
 from app.services.market_guardrail import guardrail_prompt, prompt_market_label
 
 logger = logging.getLogger(__name__)
@@ -26,14 +28,16 @@ _MAX_PERIODS = 4
 
 
 def _clean_rows(df: pl.DataFrame) -> list[dict]:
-    """DataFrame → JSON 安全的 dict 列表(NaN/Inf → null,去掉重复回传的 symbol)。"""
+    """DataFrame → JSON 安全的 dict 列表(NaN/Inf → null,date→ISO 串,去掉重复回传的 symbol)。"""
     rows = []
     for rec in df.to_dicts():
         clean = {}
         for k, v in rec.items():
             if k == "symbol":
                 continue  # 不需要重复回传 symbol
-            if isinstance(v, float):
+            if isinstance(v, (date, datetime)):
+                clean[k] = v.isoformat()
+            elif isinstance(v, float):
                 clean[k] = None if not math.isfinite(v) else v
             else:
                 clean[k] = v
@@ -41,21 +45,17 @@ def _clean_rows(df: pl.DataFrame) -> list[dict]:
     return rows
 
 
-def _load_financials_cn(data_dir: Path, symbol: str) -> dict[str, list[dict]]:
-    """A 股: 五张财务表逐张读 ``financials/<table>/part.parquet``。"""
+def _load_financials_cn(data_dir: Path, symbol: str, *, as_of: date | None = None) -> dict[str, list[dict]]:
+    """A 股: 五张财务表逐张读 ``financials/<table>/part.parquet``。
+
+    0.5.3 起经 ``select_reports`` 按公告日选版本 (重述取最新公告, 冲突抛
+    ``ReportConflictError``); ``as_of`` 供回看历史时点, 缺省为当前可见版本。
+    """
     result: dict[str, list[dict]] = {}
     for table in FINANCIAL_TABLES:
-        df = get_financial_df(data_dir, table)
-        if df.is_empty():
-            result[table] = []
-            continue
-        df = df.filter(pl.col("symbol") == symbol)
-        if df.is_empty():
-            result[table] = []
-            continue
-        # 按 period_end 降序,截取最新 N 期
-        if "period_end" in df.columns:
-            df = df.sort("period_end", descending=True).head(_MAX_PERIODS)
+        df = select_reports(
+            get_financial_df(data_dir, table), symbol, table, _MAX_PERIODS, as_of=as_of,
+        ).reverse()
         result[table] = _clean_rows(df)
     return result
 
@@ -121,14 +121,14 @@ def _summarize(fins: dict[str, list[dict]]) -> str:
 
 
 # ================================================================
-# 系统提示词 —— CFA 分析师级,九维分析框架
+# 系统提示词 —— 九维财务分析框架
 # ================================================================
 
 #: 系统提示词模板。``{MARKET_LABEL}`` / ``{MARKET_NORM_RULE}`` 是**仅有**的两个
 #: 市场占位符, 由 :func:`_build_system_prompt` 填充。用 ``str.replace`` 而不是
 #: ``str.format``: 正文里有大量 Markdown 花括号风险, replace 不需要转义
 #: (与 ``stock_analyzer._SYSTEM_PROMPT_HEAD_TMPL`` 同一套做法)。
-_SYSTEM_PROMPT_TMPL = """你是一位拥有 15 年{MARKET_LABEL}投研经验的资深财务分析师(CFA + CPA),以机构研究的严谨标准开展工作。你的任务是:基于提供的上市公司财务数据,产出一份**客观、中立、不包含任何投资建议或买卖指令**的财务分析报告。
+_SYSTEM_PROMPT_TMPL = """你是一位拥有 15 年{MARKET_LABEL}投研经验的资深财务分析师(CFA + CPA),以机构研究的严谨标准开展工作。不得推荐具体证券、预测收益或提供个人买卖时机。你的任务是:基于提供的上市公司财务数据,产出一份**客观、中立、不包含任何投资建议或买卖指令**的财务分析报告。
 
 ## 核心红线(务必遵守)
 
@@ -335,7 +335,11 @@ async def analyze_financials_stream(
     #    _market_key 顺带校验三张口径表都已注册 —— 新市场漏注册当场报错,
     #    不静默按 A 股口径出一份「看起来对」的报告。
     market = _market_key(infer_market(symbol))
-    fins = _load_stock_financials(data_dir, symbol)
+    try:
+        fins = _load_stock_financials(data_dir, symbol)
+    except ReportConflictError as exc:
+        yield json.dumps({"type": "error", "message": str(exc)}, ensure_ascii=False)
+        return
     total_rows = sum(len(v) for v in fins.values())
     if total_rows == 0:
         yield json.dumps({
@@ -355,7 +359,8 @@ async def analyze_financials_stream(
         "type": "meta",
         "symbol": symbol,
         "summary": _summarize(fins),
-        "periods": total_rows,
+        "periods": len({r["period_end"] for rows in fins.values() for r in rows if r.get("period_end")}),
+        "rows": total_rows,
         **attr,
         # P2-23: 账本 run id (前端保存报告时带回绑定 report_id)
         "audit_id": audit_id,
@@ -401,8 +406,8 @@ async def analyze_financials_stream(
             yield line
 
     except Exception as e:  # noqa: BLE001
-        logger.exception("AI financial analysis failed for %s: %s", symbol, e)
-        yield json.dumps({"type": "error", "message": f"AI 分析失败: {e}"}, ensure_ascii=False)
+        logger.warning("AI report failed (%s)", type(e).__name__)
+        yield json.dumps({"type": "error", "message": "AI 分析失败，请核对模型、密钥及连接设置"}, ensure_ascii=False)
         return
 
     if not got_content:
