@@ -2382,6 +2382,37 @@ export interface AbnormalIntradayPayload {
 	rows?: AbnormalIntradayRow[]
 }
 
+// ===== 涨停事件时间线 (分钟K派生封板/开板/回封, 异动「盘中」tab 封板事件面板) =====
+export type LimitEventType = 'seal' | 'open' | 'reseal'
+
+export interface LimitEventItem {
+	time: string                    // bar 时间 "HH:MM" (北京墙钟, 分钟精度)
+	type: LimitEventType
+}
+
+export interface AbnormalLimitEventRow {
+	symbol: string
+	name?: string | null
+	close?: number | null
+	change_pct?: number | null
+	first_seal_time: string         // 首次封板时间 "HH:MM"
+	open_count: number              // 开板次数
+	reseal_count: number            // 回封次数
+	sealed_minutes: number          // 封板时长 (分钟 bar 计数)
+	currently_sealed: boolean       // 最新 bar 是否仍封板
+	last_event: LimitEventItem
+	events: LimitEventItem[]        // 时间升序事件序列
+}
+
+export interface AbnormalLimitEventsPayload {
+	asof: number
+	cache_date: string | null
+	direction: 'up' | 'down'
+	minute_available: boolean       // 分钟K缺失时 false, rows/events 为空
+	rows: AbnormalLimitEventRow[]   // 按最近事件时间降序
+	events: Array<LimitEventItem & { symbol: string; name?: string | null }>  // 扁平降序
+}
+
 export interface MonitorRule {
 	id: string
 	name: string
@@ -8338,6 +8369,10 @@ export const api = {
 	/** 盘中异动: enriched 当日信号命中行 (涨停/炸板/翘板/跌停/新高/新低/放量) */
 	abnormalIntraday: (limit = 500) =>
 		request<AbnormalIntradayPayload>(`/api/abnormal/intraday?limit=${limit}`),
+
+	/** 涨停(up)/跌停(down)事件时间线: 首封/开板次数/封板时长/回封序列 (30s 服务端缓存) */
+	abnormalLimitEvents: (direction: 'up' | 'down' = 'up', limit = 200) =>
+		request<AbnormalLimitEventsPayload>(`/api/abnormal/limit-events?direction=${direction}&limit=${limit}`),
 
 	// ===== Monitor Rules (监控规则) =====
 	monitorRulesList: () =>

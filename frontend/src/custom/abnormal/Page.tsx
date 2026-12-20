@@ -6,10 +6,11 @@ import {
 	RefreshCw, Ruler, Search, Settings2,
 } from 'lucide-react'
 import {
-	api, type AbnormalIntradayRow, type AbnormalOverview, type AbnormalRow,
-	type AbnormalStatus, type AuctionBenchmarkItem, type AuctionBenchmarkPayload,
-	type IntradaySignalKey,
+	api, type AbnormalIntradayRow, type AbnormalLimitEventRow, type AbnormalOverview,
+	type AbnormalRow, type AbnormalStatus, type AuctionBenchmarkItem,
+	type AuctionBenchmarkPayload, type IntradaySignalKey,
 } from '@/lib/api'
+import { fmtSealedMinutes, recentEventChips, sealStatus } from './limitEvents'
 import { QK } from '@/lib/queryKeys'
 import { storage } from '@/lib/storage'
 import { toNavItems, type NavItem } from '@/lib/listNav'
@@ -357,6 +358,52 @@ function BenchmarkCard({ q, onOpenStock }: {
 }
 
 // ================================================================
+// 封板事件时间线 (分钟K派生 首封/开板/回封, 有数据才显示)
+// ================================================================
+
+function LimitEventRowView({ row }: { row: AbnormalLimitEventRow }) {
+	const status = sealStatus(row)
+	return (
+		<div className="flex items-center gap-2 border-b border-border/30 px-3 py-1.5 text-[11px] last:border-0">
+			<span className="w-24 shrink-0 truncate font-mono text-xs text-foreground">{row.symbol}</span>
+			<span className="w-20 shrink-0 truncate text-secondary">{row.name ?? '—'}</span>
+			<span className="w-20 shrink-0 text-muted">首封 <span className="font-mono text-foreground">{row.first_seal_time}</span></span>
+			<span className="w-14 shrink-0 text-muted">开板 <span className="font-mono text-foreground">{row.open_count}</span></span>
+			<span className="w-20 shrink-0 text-muted">封板 <span className="font-mono text-foreground">{fmtSealedMinutes(row.sealed_minutes)}</span></span>
+			<span className={`w-14 shrink-0 rounded border px-1 text-center text-[9px] font-medium leading-tight ${status.cls}`}>{status.label}</span>
+			<span className="flex min-w-0 flex-1 flex-wrap items-center gap-1">
+				{recentEventChips(row.events).map(c => (
+					<span key={c.key} className={`rounded border px-1 font-mono text-[9px] leading-tight ${c.cls}`}>{c.label}</span>
+				))}
+			</span>
+		</div>
+	)
+}
+
+function LimitEventsPanel() {
+	const { data: quoteStatus } = useQuoteStatus()
+	const q = useQuery({
+		queryKey: QK.abnormalLimitEvents('up', 200),
+		queryFn: () => api.abnormalLimitEvents('up', 200),
+		refetchInterval: () => (quoteStatus?.is_trading_hours === false ? 300_000 : REFRESH_MS),
+	})
+	const rows = q.data?.rows ?? []
+	if (rows.length === 0) return null
+	return (
+		<div className="shrink-0 rounded-card border border-border bg-surface">
+			<div className="flex items-center gap-2 px-3 py-1.5 text-[10px] text-muted">
+				<span className="text-[11px] font-medium text-foreground">封板事件</span>
+				<span>{rows.length} 只 · 分钟K派生 首封/开板/回封 (1分钟精度)</span>
+				<span className="ml-auto">数据截至 {q.data?.cache_date ?? '—'}</span>
+			</div>
+			<div className="max-h-44 overflow-y-auto border-t border-border/60">
+				{rows.map(r => <LimitEventRowView key={r.symbol} row={r} />)}
+			</div>
+		</div>
+	)
+}
+
+// ================================================================
 // 盘中异动 tab
 // ================================================================
 
@@ -406,6 +453,8 @@ function IntradayView({ onPreview }: {
 
 	return (
 		<div className="flex min-h-0 flex-1 flex-col gap-3">
+			{/* 封板事件时间线 (涨停首封/开板/回封, 分钟K派生; 无数据不占位) */}
+			<LimitEventsPanel />
 			{/* 信号筛选 chips (带各类型计数) + 工具行 — 单行横向滚动, 不折行 */}
 			<div className="flex shrink-0 flex-nowrap items-center gap-1.5 overflow-x-auto pb-0.5 [&>*]:shrink-0">
 				<SigChip active={sigFilter === 'all'} onClick={() => setSigFilter('all')} label="全部" count={total} />

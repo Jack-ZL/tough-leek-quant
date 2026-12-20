@@ -22,7 +22,7 @@ from typing import Any, Callable
 import polars as pl
 
 from app.market import Market, rules_for
-from app.market_time import cn_today
+from app.market_time import CN_TZ, cn_today
 from app.strategy import config as _strategy_config
 from app.strategy.custom_signals import _OP_BUILDERS  # type: ignore  # 复用运算符构造器
 from app.strategy.custom_signals import signal_names as _custom_signal_names
@@ -377,6 +377,10 @@ class MonitorRuleEngine:
         # abnormal 规则边缘触发状态: (rule_id, symbol) → 上一轮是否已达阈值。
         # 只在 False → True 跳变时告警 (首轮观测不触发, 防止新建规则瞬间刷屏)。
         self._abnormal_condition_state: dict[tuple[str, str], bool] = {}
+        # ladder 封单监控边沿状态: (rule_id, symbol, 交易日) → 上一轮是否命中阈值。
+        # 只在 False → True 跳变时告警 (未见视为 False, 首轮命中即触发);
+        # 持续命中不再按 cooldown 周期重复告警。跨日键自动失配并清理。
+        self._ladder_condition_state: dict[tuple[str, str, str], bool] = {}
 
     def set_strategy_engine(self, engine) -> None:
         """注入 StrategyEngine, type=strategy 规则据此跑策略。"""
@@ -1792,10 +1796,12 @@ class MonitorRuleEngine:
         return events
 
     def _evaluate_ladder(self, scoped: pl.DataFrame, rule: dict, now: float) -> list[dict]:
-        """评估连板梯队封单监控规则。
+        """评估连板梯队封单监控规则 (边沿触发)。
 
         封单量从注入的临时列 _sealed_vol (手) 读取 (由 quote_service 评估前注入)。
         命中条件: 封单比较值 <= threshold (且封单 > 0, 排除无 depth 数据的股票)。
+        只在 未命中→命中 跳变时告警 (首轮命中即触发); 持续命中不重复,
+        封单回升/数据缺失复位状态, 再次跌破可再触发 (仍受 cooldown 约束)。
         涨停(direction=up) → 炸板预警; 跌停(direction=down) → 翘板预警。
         """
         if "_sealed_vol" not in scoped.columns:
@@ -1815,19 +1821,37 @@ class MonitorRuleEngine:
             cmp_expr = pl.col("_sealed_vol")
             unit = "手"
 
-        # 命中: 封单 > 0 (有数据) 且 比较值 <= 阈值
-        hit = scoped.filter(
+        day = _dt.datetime.fromtimestamp(now, tz=CN_TZ).date().isoformat()
+        # 跨日清理: 上一交易日的边沿状态全部失效 (次日同条件视为新边沿)
+        for k in list(self._ladder_condition_state):
+            if k[2] != day:
+                del self._ladder_condition_state[k]
+
+        # 命中: 封单 > 0 (有数据) 且 比较值 <= 阈值。只迭代有封单数据的行,
+        # 数据缺失 (null/跌出名单) 的标的在循环后统一复位为 False。
+        cond_expr = (
             pl.col("_sealed_vol").is_not_null()
             & (pl.col("_sealed_vol") > 0)
             & (cmp_expr <= threshold)
         )
-        if hit.is_empty():
-            return []
+        state_cols = [c for c in ("symbol", "name", "close", "change_pct", "_sealed_vol")
+                      if c in scoped.columns]
+        hit = scoped.filter(pl.col("_sealed_vol").is_not_null()).select(state_cols).with_columns(
+            cond_expr.alias("_cond")
+        )
 
         warn_label = "炸板预警" if direction == "up" else "翘板预警"
         events: list[dict] = []
+        seen: set[str] = set()
         for row in hit.iter_rows(named=True):
             sym = row.get("symbol", "")
+            seen.add(sym)
+            cond = bool(row.get("_cond"))
+            state_key = (rule["id"], sym, day)
+            prev = self._ladder_condition_state.get(state_key, False)
+            self._ladder_condition_state[state_key] = cond
+            if not cond or prev:
+                continue
             key = (rule["id"], sym, "ladder")
             last = self._last_fire.get(key)
             if last is not None and (now - last) < cooldown:
@@ -1868,6 +1892,11 @@ class MonitorRuleEngine:
                 "sealed_value": sealed_value,   # 预警封单量/额 (飞书+记录展示)
                 "sealed_metric": metric,
             })
+        # 本轮无封单数据的标的 (null/跌出涨停名单) 状态置 False 而非删除:
+        # 数据恢复后再次命中阈值时才能重新触发。
+        for k, v in list(self._ladder_condition_state.items()):
+            if k[0] == rule["id"] and k[2] == day and k[1] not in seen and v:
+                self._ladder_condition_state[k] = False
         return events
 
     def _default_message(self, rule: dict, ev_type: str = "", sym: str = "",
