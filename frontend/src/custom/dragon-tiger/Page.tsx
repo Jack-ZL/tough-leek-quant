@@ -7,6 +7,7 @@ import { api, type DragonTigerSearchSeatRow, type DragonTigerSearchStockRow } fr
 import { QK } from '@/lib/queryKeys'
 import { PageHeader } from '@/components/PageHeader'
 import { boardTag } from '@/components/stock-table/primitives'
+import { getBoardType } from '@/lib/board'
 import { openStockPreview } from '@/extensions/stockPreview'
 import { fmtPct, fmtVolume, priceColorClass } from '@/lib/format'
 import { cn } from '@/lib/cn'
@@ -20,29 +21,59 @@ function openRow(row: { thscode?: string | null; ticker?: string | null; name?: 
 	openStockPreview({ symbol, name: row.name })
 }
 
+/** 个股八列: 名称/代码/交易所/板块/榜单/涨跌幅/净买入/机构净买;
+ * 比例列宽均衡分配 (名称不再独占剩余宽度), minmax 下限保证窄屏不挤折叠; 窄屏容器内横向滚动 */
+const STOCK_COLS = 'grid grid-cols-[minmax(9rem,1.4fr)_minmax(4.5rem,0.8fr)_minmax(4rem,0.7fr)_minmax(4.5rem,0.8fr)_minmax(6rem,1fr)_minmax(5rem,0.9fr)_minmax(6rem,1.1fr)_minmax(6rem,1.1fr)] gap-2 items-center'
+
+/** 板块完整标签 pill: 创/科/北沿用 primitives 配色, 主板 muted, 无法判定显式 — */
+function BoardPill({ symbol }: { symbol: string }) {
+	const board = getBoardType(symbol)
+	const tag = boardTag(symbol)
+	if (!board) return <span className="text-[10px] text-muted">—</span>
+	return (
+		<span className={cn('inline-block justify-self-start whitespace-nowrap px-1 rounded border text-[10px] leading-4', tag ? tag.color : 'text-muted border-border/60')}>
+			{board}
+		</span>
+	)
+}
+
+/** 个股行与席位明细行共用外框: 内边距/隔行底色/hover/分隔线 */
+const ROW_CLS = 'w-full px-3 py-1.5 text-left text-xs odd:bg-accent/5 hover:bg-accent/10 border-b border-border/40 last:border-b-0'
+
+/** 两表共享前四列: 名称/代码/交易所/板块 */
+function StockIdentityCells({ name, ticker, symbol }: { name?: string | null; ticker?: string | null; symbol: string }) {
+	return (
+		<>
+			<span className="truncate font-medium text-foreground">{name ?? ticker ?? '—'}</span>
+			<span className="text-muted tabular-nums">{ticker ?? '—'}</span>
+			<span className="text-[10px] text-muted truncate">{EXCHANGE_BY_BOARD[getBoardType(symbol) ?? ''] ?? '—'}</span>
+			<BoardPill symbol={symbol} />
+		</>
+	)
+}
+
+/** 右对齐数值列 (涨跌幅/净买), 配色随正负 */
+function NumCell({ text, value }: { text: string; value: number | null | undefined }) {
+	return <span className={cn('text-right tabular-nums', priceColorClass(value))}>{text}</span>
+}
+
 function StockRow({ row }: { row: DragonTigerSearchStockRow }) {
-	const tag = row.thscode ? boardTag(row.thscode) : null
+	const symbol = row.thscode ?? row.ticker ?? ''
 	return (
 		<button
 			type="button"
 			onClick={() => openRow(row)}
-			className="w-full flex items-center gap-3 px-3 py-1.5 text-left text-xs hover:bg-accent/5 border-b border-border/40 last:border-b-0"
+			className={cn(STOCK_COLS, ROW_CLS)}
 		>
-			<span className="flex items-center gap-1.5 min-w-0 w-44 shrink-0">
-				<span className="truncate font-medium text-foreground">{row.name ?? row.ticker ?? '—'}</span>
-				<span className="text-muted tabular-nums">{row.ticker ?? ''}</span>
-				{tag && <span className={cn('px-1 rounded border text-[10px] leading-4', tag.color)}>{tag.label}</span>}
-			</span>
-			<span className="flex items-center gap-1 w-20 shrink-0">
+			<StockIdentityCells name={row.name} ticker={row.ticker} symbol={symbol} />
+			<span className="flex items-center gap-1 min-w-0">
 				{row.boards.includes('all') && <span className="px-1 rounded bg-accent/10 text-accent text-[10px] leading-4">全榜</span>}
 				{row.boards.includes('org') && <span className="px-1 rounded bg-purple-400/10 text-purple-400 text-[10px] leading-4">机构</span>}
 				{row.range_days === 3 && <span className="px-1 rounded bg-amber-400/10 text-amber-400 text-[10px] leading-4">3日</span>}
 			</span>
-			<span className={cn('w-20 text-right tabular-nums', priceColorClass(row.change))}>{fmtPct(row.change)}</span>
-			<span className={cn('w-24 text-right tabular-nums', priceColorClass(row.net_value))}>{fmtVolume(row.net_value)}</span>
-			<span className={cn('w-24 text-right tabular-nums', priceColorClass(row.org_net_value))}>
-				{row.org_net_value != null ? fmtVolume(row.org_net_value) : '—'}
-			</span>
+			<NumCell text={fmtPct(row.change)} value={row.change} />
+			<NumCell text={fmtVolume(row.net_value)} value={row.net_value} />
+			<NumCell text={row.org_net_value != null ? fmtVolume(row.org_net_value) : '—'} value={row.org_net_value} />
 		</button>
 	)
 }
@@ -52,6 +83,15 @@ type SeatStock = NonNullable<DragonTigerSearchSeatRow['rows']>[number]
 /** 关联股净买取游资席位口径, 缺失时兜底全榜净买 */
 const seatNet = (s: SeatStock) => s.hot_money_item_net_value ?? s.net_value
 const bySeatNetDesc = (a: SeatStock, b: SeatStock) => (seatNet(b) ?? 0) - (seatNet(a) ?? 0)
+
+/** 板块 → 交易所 (A 股口径: 科创板归上交所, 创业板归深交所) */
+const EXCHANGE_BY_BOARD: Record<string, string> = {
+	沪主板: '上交所', 科创板: '上交所',
+	深主板: '深交所', 创业板: '深交所',
+	北交所: '北交所',
+}
+/** 明细六列: 名称/代码/交易所/板块/涨跌幅/席位净买; 比例列宽 + minmax 下限, 窄屏面板内横向滚动 */
+const DETAIL_COLS = 'grid grid-cols-[minmax(9rem,1.4fr)_minmax(4.5rem,0.8fr)_minmax(4rem,0.7fr)_minmax(4.5rem,0.8fr)_minmax(5rem,0.9fr)_minmax(6rem,1.1fr)] gap-2 items-center'
 
 /** 席位双栏 master-detail: 左席位列表 (合计净买降序), 右选中席位的关联股明细 */
 function SeatMasterDetail({ rows }: { rows: DragonTigerSearchSeatRow[] }) {
@@ -63,7 +103,7 @@ function SeatMasterDetail({ rows }: { rows: DragonTigerSearchSeatRow[] }) {
 	if (!seat) return null
 	return (
 		<div className="grid gap-2 p-2 md:grid-cols-[15rem_minmax(0,1fr)]">
-			<div role="tablist" aria-label="席位列表" className="flex flex-col gap-0.5 min-w-0">
+			<div role="tablist" aria-label="席位列表" className="flex flex-col gap-0.5 min-w-0 max-h-[26rem] overflow-y-auto overscroll-contain">
 				{seats.map(s => {
 					const on = s === seat
 					const sorted = [...(s.rows ?? [])].sort(bySeatNetDesc)
@@ -89,40 +129,105 @@ function SeatMasterDetail({ rows }: { rows: DragonTigerSearchSeatRow[] }) {
 					)
 				})}
 			</div>
-			<div role="tabpanel" className="min-w-0 rounded bg-accent/5 p-2">
+			<div role="tabpanel" className="min-w-0 rounded border border-border/60 p-2 max-h-[26rem] overflow-y-auto overscroll-contain">
 				<div className="flex flex-wrap items-baseline gap-2 text-xs">
 					<span className="font-medium text-foreground">{seat.name ?? '—'}</span>
 					<span className="text-muted">{(seat.rows ?? []).length}只 · 合计净买</span>
 					<span className={cn('tabular-nums', priceColorClass(seat.buying))}>{fmtVolume(seat.buying)}</span>
 				</div>
 				{detail.length > 0 ? (
-					<>
-						<div className="mt-1 grid grid-cols-[minmax(0,1fr)_5rem_6rem] gap-2 px-1 text-[10px] text-muted">
-							<span>名称 / 代码</span>
-							<span className="text-right">涨跌幅</span>
-							<span className="text-right">席位净买</span>
+					<div className="overflow-x-auto">
+						<div className="min-w-[36rem]">
+							<div className={cn(DETAIL_COLS, 'mt-1 px-3 py-1 text-[10px] text-muted')}>
+								<span>名称</span>
+								<span>代码</span>
+								<span>交易所</span>
+								<span>板块</span>
+								<span className="text-right">涨跌幅</span>
+								<span className="text-right">席位净买</span>
+							</div>
+							{detail.map((s, i) => (
+								<button
+									key={`${s.thscode ?? s.ticker ?? i}`}
+									type="button"
+									onClick={() => openRow(s)}
+									className={cn(DETAIL_COLS, ROW_CLS)}
+								>
+									<StockIdentityCells name={s.name} ticker={s.ticker} symbol={s.thscode ?? s.ticker ?? ''} />
+									<NumCell text={fmtPct(s.change)} value={s.change} />
+									<NumCell text={fmtVolume(seatNet(s))} value={seatNet(s)} />
+								</button>
+							))}
 						</div>
-						{detail.map((s, i) => (
-							<button
-								key={`${s.thscode ?? s.ticker ?? i}`}
-								type="button"
-								onClick={() => openRow(s)}
-								className="w-full grid grid-cols-[minmax(0,1fr)_5rem_6rem] gap-2 items-center px-1 py-1 text-left text-xs hover:bg-accent/10 border-b border-border/40 last:border-b-0"
-							>
-								<span className="flex items-center gap-1.5 min-w-0">
-									<span className="truncate font-medium text-foreground">{s.name ?? s.ticker ?? '—'}</span>
-									<span className="text-muted tabular-nums">{s.ticker ?? ''}</span>
-								</span>
-								<span className={cn('text-right tabular-nums', priceColorClass(s.change))}>{fmtPct(s.change)}</span>
-								<span className={cn('text-right tabular-nums', priceColorClass(seatNet(s)))}>{fmtVolume(seatNet(s))}</span>
-							</button>
-						))}
-					</>
+					</div>
 				) : (
-					<div className="px-1 py-2 text-xs text-muted">该席位无关联个股明细。</div>
+					<div className="px-3 py-2 text-xs text-muted">该席位无关联个股明细。</div>
 				)}
 			</div>
 		</div>
+	)
+}
+
+/** 日期分组: 头部可折叠, 默认仅最新日期展开, 避免多日结果把页面撑长 */
+function DateGroup({ date, rows, dimension, defaultOpen }: {
+	date: string
+	rows: (DragonTigerSearchStockRow | DragonTigerSearchSeatRow)[]
+	dimension: Dimension
+	defaultOpen: boolean
+}) {
+	const [open, setOpen] = useState(defaultOpen)
+	return (
+		<section data-date={date} className="rounded border border-border">
+			<button
+				type="button"
+				aria-expanded={open}
+				aria-controls={`dt-group-${date}`}
+				onClick={() => setOpen(v => !v)}
+				className={cn(
+					'w-full flex items-center gap-2 px-3 py-1.5 text-xs font-medium text-secondary bg-accent/5 tabular-nums hover:bg-accent/10',
+					open && 'border-b border-border',
+				)}
+			>
+				<svg
+					viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5"
+					className={cn('h-3 w-3 shrink-0 text-muted transition-transform motion-reduce:transition-none', !open && '-rotate-90')}
+				>
+					<path d="M4 6l4 4 4-4" />
+				</svg>
+				<span className="text-foreground">{date}</span>
+				<span className="font-normal text-muted">{rows.length} {dimension === 'stock' ? '只个股' : '个席位'}</span>
+			</button>
+			<div
+				id={`dt-group-${date}`}
+				className={cn(
+					'grid transition-[grid-template-rows] duration-200 motion-reduce:transition-none',
+					open ? 'grid-rows-[1fr]' : 'grid-rows-[0fr]',
+				)}
+			>
+				<div className="overflow-hidden min-h-0">
+					{dimension === 'stock'
+						? (
+							<div className="max-h-[26rem] overflow-y-auto overflow-x-auto overscroll-contain">
+								<div className="min-w-[49rem]">
+									<div className={cn(STOCK_COLS, 'px-3 py-1 text-[10px] text-muted')}>
+										<span>名称</span>
+										<span>代码</span>
+										<span>交易所</span>
+										<span>板块</span>
+										<span>榜单</span>
+										<span className="text-right">涨跌幅</span>
+										<span className="text-right">净买入</span>
+										<span className="text-right">机构净买</span>
+									</div>
+									{rows.filter((r): r is DragonTigerSearchStockRow => 'boards' in r)
+										.map((row, i) => <StockRow key={`${date}-${row.thscode ?? row.ticker ?? i}`} row={row} />)}
+								</div>
+							</div>
+						)
+						: <SeatMasterDetail rows={rows.filter((r): r is DragonTigerSearchSeatRow => !('boards' in r))} />}
+				</div>
+			</div>
+		</section>
 	)
 }
 
@@ -214,23 +319,14 @@ export function DragonTigerSearchPage() {
 				)}
 				{data?.state === 'ok' && groups.length > 0 && (
 					<div className="flex flex-col gap-3">
-						{dimension === 'stock' && (
-							<div className="flex items-center gap-3 px-3 text-[10px] text-muted">
-								<span className="w-44 shrink-0">名称 / 代码</span>
-								<span className="w-20 shrink-0">榜单</span>
-								<span className="w-20 text-right">涨跌幅</span>
-								<span className="w-24 text-right">净买入</span>
-								<span className="w-24 text-right">机构净买</span>
-							</div>
-						)}
-						{groups.map(([date, rows]) => (
-							<section key={date} className="rounded border border-border">
-								<div className="px-3 py-1.5 text-xs font-medium text-secondary border-b border-border bg-accent/5 tabular-nums">{date}</div>
-								{dimension === 'stock'
-									? rows.filter((r): r is DragonTigerSearchStockRow => 'boards' in r)
-										.map((row, i) => <StockRow key={`${date}-${row.thscode ?? row.ticker ?? i}`} row={row} />)
-									: <SeatMasterDetail rows={rows.filter((r): r is DragonTigerSearchSeatRow => !('boards' in r))} />}
-							</section>
+						{groups.map(([date, rows], i) => (
+							<DateGroup
+								key={`${dimension}|${keyword}|${start}|${end}|${date}`}
+								date={date}
+								rows={rows}
+								dimension={dimension}
+								defaultOpen={i === 0}
+							/>
 						))}
 					</div>
 				)}

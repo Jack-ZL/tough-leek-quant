@@ -35,7 +35,7 @@ _INDEX_SHORT = {
 }
 
 # ================================================================
-# 系统提示词(客观市场分析 + 固定八节模板)
+# 系统提示词(客观市场分析 + 固定九节模板, 第8节为条件节)
 # ================================================================
 
 _SYSTEM_PROMPT = """你是用于整理市场数据的 AI 助手。严禁声称具有执业资质或真实从业经历。不得推荐具体证券、预测收益或提供个人买卖时机。请从指数结构、涨跌家数、连板梯队、板块轮动与资金情绪中客观提炼市场主线,产出一份**客观、中立、不包含任何买卖或操作建议**的盘后复盘报告。
@@ -77,7 +77,13 @@ _SYSTEM_PROMPT = """你是用于整理市场数据的 AI 助手。严禁声称�
 - 客观描述不同情景下市场结构的可能演变(如"若量能持续放大,普涨格局或延续";"若量能萎缩,结构性行情为主"),**不涉及仓位与买卖方向**
 - **不输出**"仓位建议""进攻/防守基调""买卖方向""追高/低吸/反包"等操作指令
 
-### 8. ⚠️ 风险提示
+### 8. 🧭 个人化关注
+仅当提供了「当日策略命中(个人化)」或「自选股表现(个人化)」数据时才输出本节,否则整节省略,不得编造。
+- 客观概括用户策略当日命中的数量结构(曾命中/当前口径)与表现分布,以及自选股的涨跌结构、领涨领跌与涨停情况
+- 客观描述命中/自选标的与当日市场主线板块的重合或背离
+- 不评价用户策略或自选选择的优劣,不输出任何买卖建议或操作指令
+
+### 9. ⚠️ 风险提示
 列出需要客观关注的风险点(如量能跟不上、外资流出、连板断层等)。末尾附一行:
 "> ⚠️ 本内容由 AI 基于公开行情数据生成,仅客观陈述市场状态,不构成任何投资建议或买卖指令。交易有风险,入市需谨慎。"
 
@@ -327,10 +333,175 @@ def _build_hk_sentiment_context(repo) -> str:
     ])
 
 
+def _build_screener_context(data_dir, as_of_str: str) -> str:
+    """当日 screener 策略命中摘要(个人化), 失败/无缓存返回空串不影响复盘。
+
+    双口径: 「曾命中」= 当日各轮命中并集 (today_ever_rows), 「当前」= 最近一轮
+    命中 (results.rows)。按曾命中数降序取前 8 个策略 (token 预算), 每策略例子
+    按涨跌幅降序取前 5 (change_pct 为小数比例, ×100 显示)。
+    """
+    try:
+        from app.services import strategy_cache
+
+        cache = strategy_cache.read_cache(data_dir)
+        if not cache or cache.get("as_of") != as_of_str:
+            return ""
+        ever = cache.get("today_ever_rows") or {}
+        results = cache.get("results") or {}
+        entries = [
+            (sid, list(rows_map.values()), len((results.get(sid) or {}).get("rows") or []))
+            for sid, rows_map in ever.items() if rows_map
+        ]
+        if not entries:
+            return ""
+        entries.sort(key=lambda e: len(e[1]), reverse=True)
+        entries = entries[:8]
+
+        # sid → 策略名: 只解析 META 字面量不执行代码, 失败回退 sid
+        names: dict[str, str] = {}
+        try:
+            from app.strategy.ai_generator import AIStrategyGenerator
+            from app.strategy_library import strategy_dirs
+
+            dirs = [d for d in strategy_dirs(data_dir) if d.is_dir()]
+            for sid, _, _ in entries:
+                for d in dirs:
+                    f = d / f"{sid}.py"
+                    if f.is_file():
+                        try:
+                            meta = AIStrategyGenerator._extract_meta(f.read_text(encoding="utf-8"))
+                            names[sid] = meta.get("name") or sid
+                        except Exception:  # noqa: BLE001 — 单策略 META 坏了不拖累整段
+                            logger.debug("market recap: META 解析失败 %s (soft)", sid, exc_info=True)
+                        break
+        except Exception:  # noqa: BLE001
+            logger.debug("market recap: 策略名解析失败 (soft)", exc_info=True)
+
+        lines = [
+            f"(数据日期: {as_of_str}; 「曾命中」为当日各轮筛选命中的并集, 「当前」为最近一轮命中)"
+        ]
+        for sid, rows, cur in entries:
+            rows_sorted = sorted(
+                rows,
+                key=lambda r: r.get("change_pct") if r.get("change_pct") is not None else float("-inf"),
+                reverse=True,
+            )
+            examples = "、".join(
+                f"{r.get('name') or r.get('symbol')}({r.get('symbol')}) "
+                + (f"{r['change_pct'] * 100:+.2f}%" if r.get("change_pct") is not None else "—")
+                for r in rows_sorted[:5]
+            )
+            lines.append(
+                f"- {names.get(sid, sid)}: 今日曾命中 {len(rows)} 只(当前 {cur} 只), 例: {examples}"
+            )
+        lines.append("(以上为用户策略筛选的客观统计, 仅描述命中结构与当日表现, 不构成买卖建议)")
+        return "\n".join(lines)
+    except Exception:  # noqa: BLE001 — 个人化段失败不影响复盘主流程
+        logger.debug("market recap: 策略命中摘要构建失败 (soft)", exc_info=True)
+        return ""
+
+
+def _build_watchlist_context(repo, as_of_str: str) -> str:
+    """自选股当日表现摘要(个人化), 失败/无有效行返回空串不影响复盘。
+
+    资产拆分与行去重镜像 api/watchlist.py /enriched: 港股先摘 (跨市场平表),
+    ETF/指数走独立 enriched 缓存; 仅最新缓存日期 == 复盘日的资产类纳入,
+    防止旧数据冒充当日表现。change_pct 为小数比例 (×100 显示)。
+    """
+    try:
+        import polars as pl
+
+        from app.market import is_hk_symbol
+        from app.services import watchlist as watchlist_svc
+
+        symbols = [r["symbol"] for r in watchlist_svc.list_symbols()]
+        if not symbols:
+            return ""
+        hk_symbols = [s for s in symbols if is_hk_symbol(s)]
+        hk_set = set(hk_symbols)
+        etf_set = repo.get_etf_symbol_set()
+        index_set = repo.get_index_symbol_set()
+        etf_symbols = [s for s in symbols if s in etf_set and s not in hk_set]
+        index_symbols = [s for s in symbols if s not in etf_set and s in index_set and s not in hk_set]
+        stock_symbols = [s for s in symbols if s not in etf_set and s not in index_set and s not in hk_set]
+
+        def _latest_rows(frame, syms, cache_date) -> list[dict]:
+            if not syms or cache_date is None or str(cache_date) != as_of_str or frame.is_empty():
+                return []
+            sel = frame.filter(pl.col("symbol").is_in(syms))
+            order = [c for c in ("date", "quote_ts") if c in sel.columns]
+            if order:
+                sel = sel.sort(order, descending=True, nulls_last=True, maintain_order=True)
+            return sel.unique(subset=["symbol"], keep="first", maintain_order=True).to_dicts()
+
+        rows: list[dict] = []
+        if stock_symbols:
+            df, d = repo.get_enriched_latest()
+            rows.extend(_latest_rows(df, stock_symbols, d))
+        if etf_symbols:
+            df, d = repo.get_enriched_latest_asset("etf")
+            rows.extend(_latest_rows(df, etf_symbols, d))
+        if index_symbols:
+            df, d = repo.get_enriched_latest_asset("index")
+            rows.extend(_latest_rows(df, index_symbols, d))
+        if hk_symbols:
+            df, d = repo.get_hk_enriched_latest(symbols=hk_symbols)
+            rows.extend(_latest_rows(df, hk_symbols, d))
+        rows = [r for r in rows if r.get("change_pct") is not None]
+        if not rows:
+            return ""
+
+        names = repo.get_name_map([r["symbol"] for r in rows if not is_hk_symbol(r["symbol"])])
+        hk_names: dict[str, str] = {}
+        if any(is_hk_symbol(r["symbol"]) for r in rows):
+            inst = repo.get_hk_instruments()
+            if not inst.is_empty():
+                hk_names = {r["symbol"]: r["name"] for r in inst.to_dicts() if r.get("name")}
+
+        def _label(r: dict) -> str:
+            sym = r["symbol"]
+            name = (hk_names.get(sym) if is_hk_symbol(sym) else names.get(sym)) or sym
+            return f"{name}({sym})"
+
+        up = sum(1 for r in rows if r["change_pct"] > 0)
+        down = sum(1 for r in rows if r["change_pct"] < 0)
+        flat = len(rows) - up - down
+        avg = sum(r["change_pct"] for r in rows) / len(rows) * 100
+        lines = [
+            f"(数据日期: {as_of_str}, 覆盖 {len(rows)} 只: 上涨 {up} / 下跌 {down} / 平盘 {flat}, "
+            f"平均涨跌 {avg:+.2f}%)"
+        ]
+        leading = sorted((r for r in rows if r["change_pct"] > 0),
+                         key=lambda r: r["change_pct"], reverse=True)[:3]
+        lagging = sorted((r for r in rows if r["change_pct"] < 0),
+                         key=lambda r: r["change_pct"])[:3]
+        if leading:
+            tag = "领涨前三" if len(leading) >= 3 else "领涨"
+            lines.append(f"- {tag}: " + "、".join(f"{_label(r)} {r['change_pct'] * 100:+.2f}%" for r in leading))
+        if lagging:
+            tag = "领跌前三" if len(lagging) >= 3 else "领跌"
+            lines.append(f"- {tag}: " + "、".join(f"{_label(r)} {r['change_pct'] * 100:+.2f}%" for r in lagging))
+        limit_ups = [
+            r for r in rows
+            if r.get("raw_close") is not None and r.get("limit_up_price") is not None
+            and r["raw_close"] >= r["limit_up_price"]
+        ]
+        if limit_ups:
+            items = "、".join(_label(r) for r in limit_ups[:8])
+            more = f" 等共 {len(limit_ups)} 只" if len(limit_ups) > 8 else ""
+            lines.append(f"- 涨停: {items}{more}")
+        lines.append("(以上为用户自选股的客观统计, 仅描述当日表现, 不构成买卖建议)")
+        return "\n".join(lines)
+    except Exception:  # noqa: BLE001 — 个人化段失败不影响复盘主流程
+        logger.debug("market recap: 自选股表现摘要构建失败 (soft)", exc_info=True)
+        return ""
+
+
 def _build_user_prompt(overview: dict, news: list[dict], focus: str, lhb_context: str = "",
                        bench_context: str = "", scorecard_context: str = "",
                        quality_context: str = "", regime_row: dict | None = None,
-                       hk_context: str = "") -> str:
+                       hk_context: str = "", screener_context: str = "",
+                       watchlist_context: str = "") -> str:
     """构建用户消息:复盘日期 + 市场数据精简切片 + 龙虎榜(可选) + 盘前风向标(可选) + 新闻 + 关注点。
 
     scorecard_context (P0-7): AI 历史战绩块, 由 ai_scorecard.prompt_line() 生成,
@@ -342,6 +513,8 @@ def _build_user_prompt(overview: dict, news: list[dict], focus: str, lhb_context
     涨停溢价/亏钱效应); None 时该块只保留来自 overview 的行业集中度段。
     hk_context: 港股情绪参考段(VHSI/人气榜), 由 _build_hk_sentiment_context 生成,
     空串整节不注入。
+    screener_context / watchlist_context: 个人化段(当日策略命中/自选股表现),
+    由 _build_screener_context / _build_watchlist_context 生成, 空串整节不注入。
     """
     as_of = overview.get("as_of") or "今日"
 
@@ -390,6 +563,12 @@ def _build_user_prompt(overview: dict, news: list[dict], focus: str, lhb_context
             "## 盘前风向标(竞价)",
             bench_context,
         ])
+
+    # 个人化上下文: 当日策略命中 / 自选股表现 (无数据/失败为空不占段)
+    if screener_context:
+        parts.extend(["", "## 当日策略命中(个人化)", screener_context])
+    if watchlist_context:
+        parts.extend(["", "## 自选股表现(个人化)", watchlist_context])
 
     if news:
         news_lines = []
@@ -555,10 +734,21 @@ async def recap_market_stream(
         if hk_ctx:
             audit_inputs.append(ai_audit.add_input(repo.store.data_dir, audit_id, "hk_sentiment",
                                                    hk_ctx, as_of=as_of_str))
+        # 个人化上下文: screener 当日命中摘要 + 自选股当日表现, 缺数据/失败 → 空串
+        screener_ctx = _build_screener_context(repo.store.data_dir, as_of_str)
+        if screener_ctx:
+            audit_inputs.append(ai_audit.add_input(repo.store.data_dir, audit_id, "screener_hits",
+                                                   screener_ctx, as_of=as_of_str))
+        watchlist_ctx = _build_watchlist_context(repo, as_of_str)
+        if watchlist_ctx:
+            audit_inputs.append(ai_audit.add_input(repo.store.data_dir, audit_id, "watchlist",
+                                                   watchlist_ctx, as_of=as_of_str))
         user_prompt = _build_user_prompt(overview, news or [], focus, lhb_ctx, bench_ctx,
                                          scorecard_context=scorecard_ctx,
                                          quality_context=quality_ctx,
-                                         regime_row=regime_row, hk_context=hk_ctx)
+                                         regime_row=regime_row, hk_context=hk_ctx,
+                                         screener_context=screener_ctx,
+                                         watchlist_context=watchlist_ctx)
 
         # 数字忠实度闸门 (docs/ai-number-fidelity-plan.md): 白名单 = 结构化数据
         # (overview/news, 形态族双口径) + prompt 成品文本 (含龙虎榜/风向标上下文)。
