@@ -46,6 +46,12 @@ import polars as pl
 from app.etf_rules import etf_rules, is_etf_symbol, tick_price
 from app.market_time import CN_TZ, cn_now, cn_today
 from app.parquet import parquet_glob, scan_daily_parquet
+from app.price_limits import (
+    is_no_limit_day,
+    is_risk_warning_name,
+    parse_listing_date,
+    price_limit_pct,
+)
 from app.services.fs_utils import atomic_write_text
 from app.services.trading_day import announced_weekday_closures
 from app.strategy import paper_etf
@@ -349,19 +355,34 @@ def sell_fee(qty: int, price: float, commission_pct: float, stamp_tax_pct: float
 
 
 # ── 涨跌停 (纯函数, 金融口径须测试) ─────────────────────
-def limit_pct(symbol: str, asset_type: str, *, day: _date | None = None, data_dir: Path | None = None) -> float:
-    """涨跌停幅度。股票 ST 未识别 (无名称数据)，ETF 按交易日查名单。
+def _stock_instrument(data_dir: Path | None, symbol: str) -> dict | None:
+    """instruments 维表该标的的 name/listing_date 行 (无文件/无记录/读取失败返回 None)。"""
+    if data_dir is None:
+        return None
+    p = Path(data_dir) / "instruments" / "instruments.parquet"
+    if not p.exists():
+        return None
+    try:
+        query = pl.scan_parquet(p.as_posix(), glob=False).filter(pl.col("symbol") == symbol)
+        cols = [c for c in ("name", "listing_date") if c in query.collect_schema().names()]
+        df = query.select(cols).head(1).collect()
+    except Exception as e:  # noqa: BLE001 — 维表读取失败降级为板块默认幅度, 不阻断撮合
+        logger.warning("paper instrument read failed %s: %s", symbol, e)
+        return None
+    return None if df.is_empty() else df.row(0, named=True)
 
-    股票: 创业板 300/301/302 与科创板 688/689 → 20%; 北交所 43/83/87/92 开头 → 30%; 其余 10%。
+
+def limit_pct(symbol: str, asset_type: str, *, day: _date | None = None, data_dir: Path | None = None) -> float:
+    """涨跌停幅度。股票走 price_limits 统一规则 (板块 + ST 名称 + 改革日)，ETF 按交易日查名单。
+
+    名称/上市日来自 instruments 维表; 维表缺失时股票降级为板块默认幅度。
     """
     if asset_type == "etf":
         return etf_rules(data_dir).resolve(symbol, day or cn_today()).limit_pct
-    code = symbol.split(".")[0]
-    if code.startswith(("300", "301", "302", "688", "689")):
-        return 0.20
-    if code.startswith(("43", "83", "87", "92")):
-        return 0.30
-    return 0.10
+    row = _stock_instrument(data_dir, symbol)
+    return price_limit_pct(
+        symbol, day or cn_today(), is_risk_warning=is_risk_warning_name((row or {}).get("name")),
+    )
 
 
 def limit_prices(
@@ -370,7 +391,7 @@ def limit_prices(
     """(涨停价, 跌停价)。股票 2 位小数, 基金按 0.001 元四舍五入。"""
     if asset_type == "etf":
         return etf_rules(data_dir).resolve(symbol, day or cn_today()).limits(prev_close)
-    pct = limit_pct(symbol, asset_type)
+    pct = limit_pct(symbol, asset_type, day=day, data_dir=data_dir)
     return round(prev_close * (1 + pct), 2), round(prev_close * (1 - pct), 2)
 
 
@@ -999,16 +1020,23 @@ def _fill_order(
             if factor and math.isfinite(factor) and factor != 1:
                 prev = tick_price(Decimal(str(prev)) / Decimal(str(factor)))
     if prev is not None:
-        up, down = limit_prices(prev, symbol, asset_type, day=_date.fromisoformat(day), data_dir=data_dir)
-        if side == "buy" and price >= up:
-            _queue_or_expire(data_dir, order, acc, f"触及涨停 {up} 买不进 (模拟)", account_id)
-            return None
-        if side == "buy" and order.get("valid_before_ms") is not None and raw_price <= down:
-            _expire(data_dir, order, "限时买入信号触及跌停", account_id)
-            return None
-        if side == "sell" and price <= down:
-            _queue_or_expire(data_dir, order, acc, f"触及跌停 {down} 卖不出 (模拟)", account_id)
-            return None
+        # 注册制新股上市初期无涨跌幅窗口: 与 API 层同口径 (无 day_rank 时按日历天边际近似)
+        no_limit = asset_type != "etf" and is_no_limit_day(
+            symbol,
+            parse_listing_date((_stock_instrument(data_dir, symbol) or {}).get("listing_date")),
+            _date.fromisoformat(day),
+        )
+        if not no_limit:
+            up, down = limit_prices(prev, symbol, asset_type, day=_date.fromisoformat(day), data_dir=data_dir)
+            if side == "buy" and price >= up:
+                _queue_or_expire(data_dir, order, acc, f"触及涨停 {up} 买不进 (模拟)", account_id)
+                return None
+            if side == "buy" and order.get("valid_before_ms") is not None and raw_price <= down:
+                _expire(data_dir, order, "限时买入信号触及跌停", account_id)
+                return None
+            if side == "sell" and price <= down:
+                _queue_or_expire(data_dir, order, acc, f"触及跌停 {down} 卖不出 (模拟)", account_id)
+                return None
 
     stamp_tax = 0.0 if asset_type == "etf" else acc["stamp_tax_pct"]
     fee = (buy_fee(qty, price, acc["commission_pct"]) if side == "buy"

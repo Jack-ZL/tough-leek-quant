@@ -20,6 +20,7 @@ from pathlib import Path
 import polars as pl
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.cron import CronTrigger
+from apscheduler.triggers.date import DateTrigger
 from apscheduler.triggers.interval import IntervalTrigger
 
 from app.config import settings
@@ -1260,6 +1261,25 @@ def _run_pipeline_paused(repo: KlineRepository, capset: CapabilitySet,
     return result
 
 
+def _pipeline_startup_catchup(repo: KlineRepository, capset: CapabilitySet) -> None:
+    """启动补跑: 离线错过盘后 cron 时, 重启后检查并补跑一次管道。
+
+    APScheduler 内存 jobstore 不保留离线错过的触发, 停机错过 15:35 后重启
+    不会自动补跑。这里按复盘门控同款口径(_expected_review_date: 定版线 +
+    交易日历)判断 enriched 是否落后期望交易日, 落后才复用
+    _scheduled_pipeline_task 补跑(单飞/执行槽防与手动任务并发, 日K增量
+    拉取一次可补齐多日缺口)。数据新鲜(含非交易日/未过定版线)则跳过。
+    新鲜性读磁盘分区而非内存缓存 —— 启动时缓存仍在后台预热, 可能为空。
+    """
+    expected = _expected_review_date()
+    latest = repo.latest_enriched_date()
+    if latest is not None and latest >= expected:
+        return
+    logger.info("startup catchup: enriched stale (latest=%s expected=%s), running daily pipeline",
+                latest, expected)
+    _scheduled_pipeline_task(lambda on_progress: _run_pipeline_paused(repo, capset, on_progress))
+
+
 # ================================================================
 # 定时复盘 (AI 大盘复盘报告)
 # ================================================================
@@ -1745,6 +1765,15 @@ def start_scheduler(repo: KlineRepository, capset: CapabilitySet) -> AsyncIOSche
                             hour=sched["hour"], minute=sched["minute"],
                             timezone="Asia/Shanghai"),
         id="daily_pipeline",
+        misfire_grace_time=3600,
+        replace_existing=True,
+    )
+    # 启动补跑: 延迟一次性触发陈旧检查(检查与补跑都在调度线程执行, 不阻塞启动),
+    # 仅当 enriched 落后期望交易日才补跑, 与上方 cron 共用 _run_tracked 单飞。
+    scheduler.add_job(
+        _pipeline_startup_catchup, args=[repo, capset],
+        trigger=DateTrigger(run_date=now + timedelta(seconds=60)),
+        id="daily_pipeline_catchup",
         misfire_grace_time=3600,
         replace_existing=True,
     )
