@@ -7,7 +7,8 @@
   GET  /reports                历史复盘列表
   POST /reports                保存一条复盘报告
   DELETE /reports/{report_id}  删除一条复盘报告
-  GET  /dragon-tiger           龙虎榜三榜 (fuyao 专有, 历史按日缓存)
+  GET  /dragon-tiger           龙虎榜三榜 (按数据集契约选源, 历史按日缓存)
+  GET  /dragon-tiger/search    龙虎榜本地检索 (个股/席位, 仅覆盖已缓存日期)
   GET  /auction-benchmark      盘前风向标 (fuyao 专有, 含当日/次日真实收益)
 """
 from __future__ import annotations
@@ -51,6 +52,38 @@ def get_dragon_tiger(
             raise HTTPException(400, f"date 格式应为 YYYY-MM-DD, 收到: {date}")
     return dragon_tiger.get_dragon_tiger(
         request.app.state.repo.store.data_dir, target
+    )
+
+
+@router.get("/dragon-tiger/search")
+def search_dragon_tiger(
+    request: Request,
+    start: str | None = Query(default=None, description="起始日 YYYY-MM-DD (含), 缺省不限"),
+    end: str | None = Query(default=None, description="截止日 YYYY-MM-DD (含), 缺省不限"),
+    keyword: str = Query(default="", description="名称/代码/席位名关键词, 大小写不敏感, 空=全部"),
+    dimension: str = Query(default="stock", description="stock=个股 | seat=游资席位"),
+):
+    """龙虎榜本地检索 — 只覆盖 data/dragon_tiger 已缓存的历史日期, 不拉网络。
+
+    本地无任何缓存时 state=no_cache; 范围/关键词无结果仍为 state=ok。
+    """
+    if dimension not in ("stock", "seat"):
+        raise HTTPException(400, f"dimension 应为 stock 或 seat, 收到: {dimension}")
+
+    def _parse(v: str | None, field: str):
+        if not v:
+            return None
+        try:
+            return date_cls.fromisoformat(v)
+        except ValueError:
+            raise HTTPException(400, f"{field} 格式应为 YYYY-MM-DD, 收到: {v}") from None
+
+    return dragon_tiger.search_dragon_tiger(
+        request.app.state.repo.store.data_dir,
+        start=_parse(start, "start"),
+        end=_parse(end, "end"),
+        keyword=keyword,
+        dimension=dimension,
     )
 
 

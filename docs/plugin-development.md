@@ -34,7 +34,7 @@ display_name: "我的数据源"                 # 设置页显示名
 runtime: none                            # 运行时类型: node | python | none
 entry: app.plugins.my_source.provider:MyProvider   # provider 类的导入路径
 check: app.plugins.my_source.bridge:availability   # 可用性检测函数(可选)
-datasets: [realtime]                     # 支持: daily/adj_factor/minute/realtime/depth5/full_minute/financial
+datasets: [realtime]                     # 支持: daily/adj_factor/minute/realtime/depth5/full_minute/financial/dragon_tiger
 api_key_env: MY_SOURCE_API_KEY           # (可选)声明后设置页提供 Key 输入框
 hidden: false                            # (可选)true = 已加载但对设置页隐藏,不注册不展示
 description: |
@@ -296,6 +296,26 @@ YAML 源的 `batch/rpm/timeout` 继续有效，由源自身执行；无须迁移
 > 修复轮自愈。声明方式:插件在 `plugin.yaml` 的 `datasets:` 列表加入
 > `full_minute`。YAML 声明式源同样支持(数据集配置与 `minute` 同形,仅提供
 > 修复轮语义,见 [custom-data-source.md](./custom-data-source.md))。
+
+> **龙虎榜 (dragon_tiger) 数据集契约**:非路由数据集(TickFlow 无对应能力,
+> 不参与主行情路由)。声明 `dragon_tiger` 数据集并实现下述方法,即成为复盘页
+> 龙虎榜卡片与「龙虎榜」检索页的候选源;`services.dragon_tiger` 按
+> 「fuyao 优先,其余按名称排序」选第一个声明且实现该方法的源。需实现:
+>
+> - `dragon_tiger(board_type: str, date: str | None) -> dict` — **必须**。
+>   `board_type ∈ {all, org, hot_money}`(全部/机构/游资三榜),`date` 为
+>   ISO 交易日(省略时取最近已发布交易日)。返回原始 data 容器:
+>   `{trade_date, stock_count, count, stock_items, hot_money_items}`。
+>   `all`/`org` 榜以 `stock_items` 为主(org 榜额外带机构净额字段),
+>   `hot_money` 榜以 `hot_money_items`(席位)为主,每个席位含 `rows` 关联股票。
+>   股票行须带 `thscode`(带市场后缀全码)或可推导的 6 位 `ticker`,
+>   金额单位为元,`change` 为小数制涨跌幅。
+> - **异常约定**:失败抛 `ProviderRequestError`(fuyao 内置源抛 `FuyaoError`,
+>   两者均被服务层捕获);当日未发布/显式日期失败由服务层自动回退上一交易日
+>   (`state=fallback_prev`),彻底失败如实返回 `state=no_data`。
+> - **缓存由服务层负责**:历史榜单不可变,服务层按日落 JSON 缓存
+>   (`data/dragon_tiger/date=YYYY-MM-DD.json`),provider 不做缓存;
+>   检索页只扫本地缓存日期,不触发网络拉取。
 
 ### 异常语义
 

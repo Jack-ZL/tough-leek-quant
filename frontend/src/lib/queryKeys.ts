@@ -391,6 +391,9 @@ export const QK = {
 
 	// AI 大盘复盘
 	reviewReports: ['review-reports'] as const,
+	// 龙虎榜本地检索 (影响结果的参数全部进键)
+	dragonTigerSearch: (dimension: string, keyword: string, start?: string, end?: string) =>
+		['dragon-tiger-search', dimension, keyword, start ?? '', end ?? ''] as const,
 
 	// 概念/行业涨幅轮动矩阵。🔴 market 进键: 两个市场的最新交易日常常相同, 键里
 	// 漏掉 market 会让切市场后**继续显示上一个市场的矩阵** (react-query 命中缓存,

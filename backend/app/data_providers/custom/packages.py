@@ -29,7 +29,7 @@ from app.services.package_archive import compatibility, read_code_archive
 NAME = re.compile(r"[a-z][a-z0-9_]{0,63}\Z")
 VERSION = re.compile(r"\d+\.\d+\.\d+(?:[a-zA-Z0-9.+-]*)\Z")
 ENTRY = re.compile(r"[a-zA-Z_]\w*(?:\.[a-zA-Z_]\w*)*:[a-zA-Z_]\w*\Z")
-DATASETS = {"daily", "adj_factor", "minute", "full_minute", "realtime", "depth5", "financial"}
+DATASETS = {"daily", "adj_factor", "minute", "full_minute", "realtime", "depth5", "financial", "dragon_tiger"}
 # Once per process: never activate a staged update during a settings reload.
 _started: set[str] = set()
 

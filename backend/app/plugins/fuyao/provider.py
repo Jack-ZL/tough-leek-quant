@@ -55,7 +55,8 @@ from app.plugins.fuyao.client import (
 logger = logging.getLogger(__name__)
 
 # 只声明真实提供的数据集; 其余数据集 provider_has_dataset 返回 False → 回退 tickflow
-_DATASETS = ("realtime", "daily", "adj_factor", "financial")
+# dragon_tiger 为非路由数据集 (仅供 services.dragon_tiger 选源), 不进 plugin.yaml 能力矩阵
+_DATASETS = ("realtime", "daily", "adj_factor", "financial", "dragon_tiger")
 
 API_KEY_ENV = "FUYAO_API_KEY"
 SECRETS_FIELD = "fuyao_api_key"  # UI 配置的 Key 存 secrets.json, 优先级高于 .env
@@ -1099,10 +1100,10 @@ class FuyaoProvider:
         }
 
     def dragon_tiger(self, board_type: str = "all", date: str | None = None) -> dict:
-        """龙虎榜单榜 (复盘页卡片 + AI 复盘上下文)。返回原始 data 容器。
+        """龙虎榜单榜 (复盘页卡片 + AI 复盘上下文 + 检索页)。返回原始 data 容器。
 
-        非路由数据集 (tickflow 无对应能力), 不进 plugin.yaml datasets,
-        由 services.dragon_tiger 统一做三榜聚合/缓存/交易日回退。
+        非路由数据集 (tickflow 无对应能力), 声明于 _DATASETS 供选源契约识别,
+        不进 plugin.yaml 能力矩阵; services.dragon_tiger 统一做三榜聚合/缓存/交易日回退。
         """
         return self._get_client().dragon_tiger_list(board_type, date)
 

@@ -1,7 +1,8 @@
-"""龙虎榜数据服务 (fuyao 专有) — 复盘页卡片 + AI 复盘上下文。
+"""龙虎榜数据服务 — 复盘页卡片 + AI 复盘上下文 + 本地检索。
 
-非路由数据集: tickflow 无对应能力, 直接经 custom_sources 调 fuyao provider;
-fuyao 未配置时返回 source_unavailable 状态, 前端降级提示。
+非路由数据集: tickflow 无对应能力, 按数据集契约经 custom_sources 选源
+(声明 dragon_tiger 且实现该方法的源, fuyao 优先); 无可用源时返回
+source_unavailable 状态, 前端降级提示。
 
 数据契约 (实测 2026-08, 文档的 limit_reason/amount 实际不返回):
 - 三榜一次取齐: all/org 为股票表 (org 额外带机构 4 字段), hot_money 为席位表
@@ -27,6 +28,7 @@ logger = logging.getLogger(__name__)
 
 _BOARDS = ("all", "org", "hot_money")
 _DATE_DIR_RE = re.compile(r"^date=(\d{4}-\d{2}-\d{2})$")
+_CACHE_FILE_RE = re.compile(r"^date=(\d{4}-\d{2}-\d{2})\.json$")
 
 
 def _local_trading_days(data_dir: Path) -> list[date_cls]:
@@ -68,11 +70,22 @@ def _prev_trading_day(data_dir: Path, d: date_cls) -> date_cls | None:
 
 
 def _provider():
+    """按数据集契约选源: fuyao 优先, 其余按名称排序取第一个可用者。
+
+    可用 = config.datasets 声明 dragon_tiger 且实际实现 dragon_tiger() 方法
+    (声明但未实现 / 源不可用占位对象均跳过)。全无 → None。
+    """
     from app.data_providers import custom as custom_sources
 
-    if not custom_sources.is_custom_provider("fuyao"):
-        return None
-    return custom_sources.get_provider("fuyao")
+    names = custom_sources.names()
+    ordered = (["fuyao"] if "fuyao" in names else []) + sorted(names - {"fuyao"})
+    for name in ordered:
+        if not custom_sources.provider_has_dataset(name, "dragon_tiger"):
+            continue
+        provider = custom_sources.get_provider(name)
+        if callable(getattr(provider, "dragon_tiger", None)):
+            return provider
+    return None
 
 
 def _fetch_boards(provider, d: date_cls) -> dict:
@@ -223,9 +236,10 @@ def get_dragon_tiger(data_dir: Path, target: date_cls | None = None) -> dict:
     if provider is None:
         return {"state": "source_unavailable"}
 
+    from app.data_providers.base import ProviderRequestError
     from app.plugins.fuyao.client import FuyaoError
 
-    # 日期未知 (target=None / 本地无分区) → 省略 date 让 fuyao 取最近已发布交易日
+    # 日期未知 (target=None / 本地无分区) → 省略 date 让 provider 取最近已发布交易日
     explicit = trade_date.isoformat() if trade_date is not None else None
     try:
         raw = {bt: _boards_of(provider, bt, explicit) for bt in _BOARDS}
@@ -244,7 +258,7 @@ def get_dragon_tiger(data_dir: Path, target: date_cls | None = None) -> dict:
             with contextlib.suppress(OSError):
                 _store_cache(_cache_path(data_dir, actual), payload)
         return payload
-    except FuyaoError as e:
+    except (FuyaoError, ProviderRequestError) as e:
         # 显式日期失败 (当日未发布 / 边界日) → 回退上一交易日一次
         if trade_date is not None:
             prev = _prev_trading_day(data_dir, trade_date)
@@ -264,10 +278,96 @@ def get_dragon_tiger(data_dir: Path, target: date_cls | None = None) -> dict:
                     with contextlib.suppress(OSError):
                         _store_cache(_cache_path(data_dir, prev), {**base, "state": "ok"})
                     return {**base, "state": "fallback_prev", "requested_date": explicit}
-                except FuyaoError:
+                except (FuyaoError, ProviderRequestError):
                     pass
         logger.warning("龙虎榜拉取失败: %s", e)
         return {"state": "no_data", "message": str(e)}
+
+
+def _cached_dates(data_dir: Path) -> list[date_cls]:
+    """本地已缓存的龙虎榜日期 (降序)。扫描失败返回空。"""
+    root = data_dir / "dragon_tiger"
+    out: list[date_cls] = []
+    try:
+        for f in root.iterdir():
+            m = _CACHE_FILE_RE.match(f.name)
+            if f.is_file() and m:
+                try:
+                    out.append(date_cls.fromisoformat(m.group(1)))
+                except ValueError:
+                    continue
+    except OSError:
+        return []
+    return sorted(out, reverse=True)
+
+
+def _match_keyword(keyword: str, *fields: object) -> bool:
+    """大小写不敏感子串匹配; 空关键词匹配全部。"""
+    if not keyword:
+        return True
+    kw = keyword.lower()
+    return any(isinstance(v, str) and kw in v.lower() for v in fields)
+
+
+def search_dragon_tiger(
+    data_dir: Path,
+    start: date_cls | None = None,
+    end: date_cls | None = None,
+    keyword: str = "",
+    dimension: str = "stock",
+) -> dict:
+    """龙虎榜本地检索 — 只扫 data/dragon_tiger 历史缓存, 不打网络。
+
+    dimension: stock (个股, all/org 榜按 (日期,代码) 合并, org 字段优先并记 boards)
+             | seat (游资席位, 按席位名匹配, 附带关联股票 rows)
+    state: no_cache (本地无任何缓存日期) | ok (含范围/关键词无结果的情况)
+    """
+    keyword = (keyword or "").strip()
+    base = {
+        "dimension": dimension,
+        "keyword": keyword,
+        "start": start.isoformat() if start else None,
+        "end": end.isoformat() if end else None,
+    }
+    dates = _cached_dates(data_dir)
+    if not dates:
+        return {**base, "state": "no_cache", "dates": [], "results": []}
+
+    scanned: list[str] = []
+    results: list[dict] = []
+    for d in dates:
+        if (start and d < start) or (end and d > end):
+            continue
+        payload = _load_cache(_cache_path(data_dir, d))
+        if payload is None:  # 损坏缓存跳过, 不影响其余日期
+            continue
+        iso = d.isoformat()
+        scanned.append(iso)
+        if dimension == "seat":
+            for seat in payload.get("hot_money", {}).get("hot_money_items") or []:
+                if _match_keyword(keyword, seat.get("name")):
+                    results.append({
+                        "date": iso,
+                        "name": seat.get("name"),
+                        "buying": seat.get("buying"),
+                        "rows": seat.get("rows") or [],
+                    })
+            continue
+        merged: dict[str, dict] = {}
+        for board in ("all", "org"):
+            for item in payload.get(board, {}).get("stock_items") or []:
+                code = item.get("thscode")
+                if code in merged:
+                    prev = merged[code]
+                    merged[code] = {**prev, **item, "boards": [*prev["boards"], board]}
+                else:
+                    merged[code] = {**item, "boards": [board]}
+        for item in merged.values():
+            if _match_keyword(
+                keyword, item.get("name"), item.get("thscode"), item.get("ticker")
+            ):
+                results.append({"date": iso, **item})
+    return {**base, "state": "ok", "dates": scanned, "results": results}
 
 
 def build_recap_context(data_dir: Path) -> str:

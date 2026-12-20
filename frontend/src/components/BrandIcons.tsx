@@ -186,6 +186,16 @@ export const IconReview = make(
   </>,
 )
 
+/** 龙虎榜 — 榜单外框 + 三条递减实心横条 */
+export const IconDragonTiger = make(
+	<>
+    <rect x="3.5" y="3.5" width="17" height="17"/>
+    <rect x="6.5" y="7" width="11" height="2.2" fill="currentColor" stroke="none"/>
+    <rect x="6.5" y="11" width="8" height="2.2" fill="currentColor" stroke="none"/>
+    <rect x="6.5" y="15" width="5" height="2.2" fill="currentColor" stroke="none"/>
+  </>,
+)
+
 /** 指数 — 三根抬升的指数柱 */
 export const IconIndices = make(
 	<>

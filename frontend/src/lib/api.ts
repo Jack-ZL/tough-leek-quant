@@ -1983,6 +1983,32 @@ export interface DragonTigerPayload {
 	hot_money?: { trade_date?: string | null; count?: number | null; hot_money_items?: DragonTigerHotMoney[] }
 }
 
+/** 龙虎榜本地检索个股行: 全榜/机构榜按 (日期,代码) 合并, boards 记录命中榜单 */
+export interface DragonTigerSearchStockRow extends DragonTigerStockItem {
+	date: string
+	boards: ('all' | 'org')[]
+}
+
+/** 龙虎榜本地检索席位行: 关联股净买优先取 hot_money_item_net_value (席位口径) */
+export interface DragonTigerSearchSeatRow {
+	date: string
+	name?: string | null
+	buying?: number | null
+	rows?: DragonTigerStockItem[] | null
+}
+
+/** GET /dragon-tiger/search: 仅覆盖本地已缓存日期; no_cache=本地无任何缓存 */
+export interface DragonTigerSearchPayload {
+	state: 'ok' | 'no_cache'
+	dimension: 'stock' | 'seat'
+	keyword: string
+	start?: string | null
+	end?: string | null
+	/** 实际扫描的缓存日期 (降序) */
+	dates: string[]
+	results: (DragonTigerSearchStockRow | DragonTigerSearchSeatRow)[]
+}
+
 // ===== 盘前风向标 (fuyao 专有, 复盘页) =====
 export interface AuctionBenchmarkItem {
 	thscode: string
@@ -7981,6 +8007,16 @@ export const api = {
 		request<DragonTigerPayload>(
 			`/api/market-recap/dragon-tiger${date ? `?date=${encodeURIComponent(date)}` : ''}`,
 		),
+
+	/** 龙虎榜本地检索 (个股/席位; 仅覆盖本地已缓存日期, 不拉网络) */
+	dragonTigerSearch: (params: { dimension?: 'stock' | 'seat'; keyword?: string; start?: string; end?: string }) => {
+		const qs = new URLSearchParams()
+		if (params.dimension) qs.set('dimension', params.dimension)
+		if (params.keyword) qs.set('keyword', params.keyword)
+		if (params.start) qs.set('start', params.start)
+		if (params.end) qs.set('end', params.end)
+		return request<DragonTigerSearchPayload>(`/api/market-recap/dragon-tiger/search?${qs.toString()}`)
+	},
 
 	/** 盘前风向标 (fuyao 专有; 同花顺竞价筛选名单, 含当日/次日真实收益) */
 	auctionBenchmark: (date?: string) =>
