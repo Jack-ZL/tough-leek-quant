@@ -45,6 +45,13 @@ class CapabilitySet:
         # 缺该能力、由免费内置源补授时写入; 取数点经 complement_of() 把请求
         # 路由到互补源, 避免授权后误走 TickFlow SDK。不持久化 (每次探测重算)。
         self._complements: dict[Cap, str] = {}
+        # 0.5.x: 探测时刻的原生能力快照 — grant()/grant_complement() 的补授
+        # 不进这里, has_native() 据此拒绝「插件补授 → 误发原生兜底请求」。
+        self._native = frozenset(self._caps)
+
+    def has_native(self, cap: Cap) -> bool:
+        """仅探测时的原生能力。插件补授不能授权向原生服务发出兜底请求。"""
+        return cap in self._native
 
     def has(self, cap: Cap) -> bool:
         return cap in self._caps
