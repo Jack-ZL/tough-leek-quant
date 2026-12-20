@@ -40,6 +40,27 @@ const seatPayload: DragonTigerSearchPayload = {
   ],
 }
 
+// 双栏 master-detail: 后端按 provider 原序返回, 前端按合计净买降序排列表与明细
+const seatMultiPayload: DragonTigerSearchPayload = {
+  state: 'ok', dimension: 'seat', keyword: '', start: null, end: null,
+  dates: ['2026-11-04'],
+  results: [
+    {
+      date: '2026-11-04', name: '小席位', buying: 3000000,
+      rows: [
+        { thscode: '002731.SZ', ticker: '002731', name: '萃华退', change: -0.1, net_value: -500000, hot_money_item_net_value: -1000000, range_days: 1 },
+      ],
+    },
+    {
+      date: '2026-11-04', name: '大席位', buying: 5000000,
+      rows: [
+        { thscode: '600519.SH', ticker: '600519', name: '贵州茅台', change: 0.012, net_value: 93000000, hot_money_item_net_value: 1000000, range_days: 1 },
+        { thscode: '300750.SZ', ticker: '300750', name: '宁德时代', change: 0.05, net_value: 120000000, hot_money_item_net_value: 4000000, range_days: 1 },
+      ],
+    },
+  ],
+}
+
 let host: HTMLDivElement
 let root: Root
 let client: QueryClient
@@ -121,8 +142,50 @@ it('切席位维度: 请求 dimension=seat, 渲染席位与关联股 (净买取�
   expect(text).toContain('500.00万')
   expect(text).toContain('贵州茅台')
   expect(text).toContain('300.00万')
-  await act(async () => { rowBtn('贵州茅台')!.click() })
+  // 明细面板内的个股行才拉起预览 (左侧 tab 文案含"首位"预览, 不是数据行)
+  const panelRow = [...host.querySelectorAll<HTMLButtonElement>('[role="tabpanel"] button')].find(b => b.textContent?.includes('贵州茅台'))
+  await act(async () => { panelRow!.click() })
   expect(openMock).toHaveBeenCalledWith(expect.objectContaining({ symbol: '600519.SH' }))
+})
+
+it('席位双栏: 列表按合计净买降序, 默认选中首位且明细按席位净买降序', async () => {
+  searchMock.mockImplementation(async (p?: { dimension?: string }) =>
+    p?.dimension === 'seat' ? seatMultiPayload : stockPayload)
+  await renderPage()
+  await act(async () => { btn('席位')!.click() })
+  await settle()
+  const tabs = [...host.querySelectorAll('[role="tab"]')]
+  expect(tabs.length).toBe(2)
+  expect(tabs[0].textContent).toContain('大席位')
+  expect(tabs[1].textContent).toContain('小席位')
+  const panel = host.querySelector('[role="tabpanel"]')!
+  expect(panel).toBeTruthy()
+  const text = panel.textContent ?? ''
+  expect(text).toContain('大席位')
+  expect(text).toContain('500.00万')
+  expect(text).toContain('宁德时代')
+  expect(text).toContain('贵州茅台')
+  expect(text).not.toContain('萃华退')
+  expect(text.indexOf('400.00万')).toBeGreaterThanOrEqual(0)
+  expect(text.indexOf('400.00万')).toBeLessThan(text.indexOf('100.00万'))
+})
+
+it('席位双栏: 点击左侧席位切换右侧明细与选中态', async () => {
+  searchMock.mockImplementation(async (p?: { dimension?: string }) =>
+    p?.dimension === 'seat' ? seatMultiPayload : stockPayload)
+  await renderPage()
+  await act(async () => { btn('席位')!.click() })
+  await settle()
+  await act(async () => { rowBtn('小席位')!.click() })
+  const tabs = [...host.querySelectorAll('[role="tab"]')]
+  const small = tabs.find(t => t.textContent?.includes('小席位'))!
+  expect(small.getAttribute('aria-selected')).toBe('true')
+  expect(tabs.find(t => t.textContent?.includes('大席位'))!.getAttribute('aria-selected')).toBe('false')
+  const text = host.querySelector('[role="tabpanel"]')!.textContent ?? ''
+  expect(text).toContain('小席位')
+  expect(text).toContain('萃华退')
+  expect(text).toContain('-100.00万')
+  expect(text).not.toContain('贵州茅台')
 })
 
 it('关键词提交后才进请求参数', async () => {

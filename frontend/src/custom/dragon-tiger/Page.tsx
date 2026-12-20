@@ -47,28 +47,80 @@ function StockRow({ row }: { row: DragonTigerSearchStockRow }) {
 	)
 }
 
-function SeatRow({ row }: { row: DragonTigerSearchSeatRow }) {
+type SeatStock = NonNullable<DragonTigerSearchSeatRow['rows']>[number]
+
+/** 关联股净买取游资席位口径, 缺失时兜底全榜净买 */
+const seatNet = (s: SeatStock) => s.hot_money_item_net_value ?? s.net_value
+const bySeatNetDesc = (a: SeatStock, b: SeatStock) => (seatNet(b) ?? 0) - (seatNet(a) ?? 0)
+
+/** 席位双栏 master-detail: 左席位列表 (合计净买降序), 右选中席位的关联股明细 */
+function SeatMasterDetail({ rows }: { rows: DragonTigerSearchSeatRow[] }) {
+	// 后端按 provider 原序返回, 展示层统一按合计净买降序
+	const seats = useMemo(() => [...rows].sort((a, b) => (b.buying ?? 0) - (a.buying ?? 0)), [rows])
+	const [selected, setSelected] = useState<string | null>(null)
+	const seat = seats.find(s => (s.name ?? '') === selected) ?? seats[0]
+	const detail = useMemo(() => [...(seat?.rows ?? [])].sort(bySeatNetDesc), [seat])
+	if (!seat) return null
 	return (
-		<div className="px-3 py-2 border-b border-border/40 last:border-b-0">
-			<div className="flex items-center gap-3 text-xs">
-				<span className="font-medium text-foreground">{row.name ?? '—'}</span>
-				<span className={cn('tabular-nums', priceColorClass(row.buying))}>合计净买 {fmtVolume(row.buying)}</span>
+		<div className="grid gap-2 p-2 md:grid-cols-[15rem_minmax(0,1fr)]">
+			<div role="tablist" aria-label="席位列表" className="flex flex-col gap-0.5 min-w-0">
+				{seats.map(s => {
+					const on = s === seat
+					const sorted = [...(s.rows ?? [])].sort(bySeatNetDesc)
+					return (
+						<button
+							key={s.name ?? ''}
+							type="button"
+							role="tab"
+							aria-selected={on}
+							onClick={() => setSelected(s.name ?? '')}
+							className={cn('w-full text-left px-2 py-1.5 rounded', on ? 'bg-accent/10' : 'hover:bg-accent/5')}
+						>
+							<span className="flex items-baseline gap-2">
+								<span title={s.name ?? undefined} className={cn('flex-1 min-w-0 truncate font-medium', on ? 'text-accent' : 'text-foreground')}>
+									{s.name ?? '—'}
+								</span>
+								<span className={cn('shrink-0 tabular-nums', priceColorClass(s.buying))}>{fmtVolume(s.buying)}</span>
+							</span>
+							<span className="block mt-0.5 text-[10px] text-muted truncate">
+								{sorted.length}只{sorted[0] ? ` · 首位 ${sorted[0].name ?? sorted[0].ticker ?? ''}` : ' · 无关联个股'}
+							</span>
+						</button>
+					)
+				})}
 			</div>
-			<div className="mt-1 flex flex-wrap gap-1.5">
-				{(row.rows ?? []).map((s, i) => (
-					<button
-						key={`${s.thscode ?? s.ticker ?? i}`}
-						type="button"
-						onClick={() => openRow(s)}
-						className="flex items-center gap-1.5 px-2 py-0.5 rounded border border-border/60 text-[11px] hover:bg-accent/5"
-					>
-						<span className="text-foreground">{s.name ?? s.ticker ?? '—'}</span>
-						<span className="text-muted tabular-nums">{s.ticker ?? ''}</span>
-						<span className={cn('tabular-nums', priceColorClass(s.hot_money_item_net_value ?? s.net_value))}>
-							{fmtVolume(s.hot_money_item_net_value ?? s.net_value)}
-						</span>
-					</button>
-				))}
+			<div role="tabpanel" className="min-w-0 rounded bg-accent/5 p-2">
+				<div className="flex flex-wrap items-baseline gap-2 text-xs">
+					<span className="font-medium text-foreground">{seat.name ?? '—'}</span>
+					<span className="text-muted">{(seat.rows ?? []).length}只 · 合计净买</span>
+					<span className={cn('tabular-nums', priceColorClass(seat.buying))}>{fmtVolume(seat.buying)}</span>
+				</div>
+				{detail.length > 0 ? (
+					<>
+						<div className="mt-1 grid grid-cols-[minmax(0,1fr)_5rem_6rem] gap-2 px-1 text-[10px] text-muted">
+							<span>名称 / 代码</span>
+							<span className="text-right">涨跌幅</span>
+							<span className="text-right">席位净买</span>
+						</div>
+						{detail.map((s, i) => (
+							<button
+								key={`${s.thscode ?? s.ticker ?? i}`}
+								type="button"
+								onClick={() => openRow(s)}
+								className="w-full grid grid-cols-[minmax(0,1fr)_5rem_6rem] gap-2 items-center px-1 py-1 text-left text-xs hover:bg-accent/10 border-b border-border/40 last:border-b-0"
+							>
+								<span className="flex items-center gap-1.5 min-w-0">
+									<span className="truncate font-medium text-foreground">{s.name ?? s.ticker ?? '—'}</span>
+									<span className="text-muted tabular-nums">{s.ticker ?? ''}</span>
+								</span>
+								<span className={cn('text-right tabular-nums', priceColorClass(s.change))}>{fmtPct(s.change)}</span>
+								<span className={cn('text-right tabular-nums', priceColorClass(seatNet(s)))}>{fmtVolume(seatNet(s))}</span>
+							</button>
+						))}
+					</>
+				) : (
+					<div className="px-1 py-2 text-xs text-muted">该席位无关联个股明细。</div>
+				)}
 			</div>
 		</div>
 	)
@@ -174,9 +226,10 @@ export function DragonTigerSearchPage() {
 						{groups.map(([date, rows]) => (
 							<section key={date} className="rounded border border-border">
 								<div className="px-3 py-1.5 text-xs font-medium text-secondary border-b border-border bg-accent/5 tabular-nums">{date}</div>
-								{rows.map((row, i) => 'boards' in row
-									? <StockRow key={`${date}-${row.thscode ?? row.ticker ?? i}`} row={row} />
-									: <SeatRow key={`${date}-${row.name ?? i}`} row={row} />)}
+								{dimension === 'stock'
+									? rows.filter((r): r is DragonTigerSearchStockRow => 'boards' in r)
+										.map((row, i) => <StockRow key={`${date}-${row.thscode ?? row.ticker ?? i}`} row={row} />)
+									: <SeatMasterDetail rows={rows.filter((r): r is DragonTigerSearchSeatRow => !('boards' in r))} />}
 							</section>
 						))}
 					</div>
