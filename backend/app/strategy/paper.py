@@ -7,7 +7,7 @@
 
 价格口径: 全程不复权 raw 价 (与真实交易一致)。费用参数与回测引擎
 (app/backtest/engine.py) 同名同默认值: commission_pct 双边佣金 / stamp_tax_pct
-卖出印花税 / slippage_bps 滑点。
+卖出印花税 / transfer_fee_pct 过户费 (双边, 仅股票 ETF 免) / slippage_bps 滑点。
 
 多账户 (V2): 数据目录 data/paper/accounts/{account_id}/, 账户间完全隔离
 (订单/台账/持仓/净值/自动规则均按账户存放)。所有域函数带 account_id 参数
@@ -67,6 +67,7 @@ _ETF_OPEN_CHECKED: dict[tuple[Path, str], str] = {}
 DEFAULT_COMMISSION_PCT = 0.00025   # 双边佣金 万2.5
 MIN_COMMISSION = 5.0               # 佣金最低 5 元
 DEFAULT_STAMP_TAX_PCT = 0.001      # 印花税, 仅卖出
+DEFAULT_TRANSFER_FEE_PCT = 0.00001  # 过户费 万0.1, 双边 (仅股票收取, ETF 免)
 DEFAULT_SLIPPAGE_BPS = 5.0         # 滑点 (bps, 万分之5)
 
 MAX_POSTPONE_DAYS = 3             # 顺延上限: 连续 N 个交易日无法成交自动过期
@@ -213,6 +214,7 @@ def create_account(
     name: str | None = None,
     commission_pct: float = DEFAULT_COMMISSION_PCT,
     stamp_tax_pct: float = DEFAULT_STAMP_TAX_PCT,
+    transfer_fee_pct: float = DEFAULT_TRANSFER_FEE_PCT,
     slippage_bps: float = DEFAULT_SLIPPAGE_BPS,
     queue_limit_orders: bool = False,
 ) -> dict:
@@ -231,6 +233,7 @@ def create_account(
             "cash": float(initial_cash),
             "commission_pct": float(commission_pct),
             "stamp_tax_pct": float(stamp_tax_pct),
+            "transfer_fee_pct": float(transfer_fee_pct),
             "slippage_bps": float(slippage_bps),
             "queue_limit_orders": bool(queue_limit_orders),
             "status": "active",  # active / frozen
@@ -283,7 +286,7 @@ def list_accounts(data_dir: Path) -> list[dict]:
 
 
 def update_settings(data_dir: Path, account_id: str = DEFAULT_ACCOUNT_ID, **fields) -> dict:
-    """更新账户设置 (涨跌停排队 / 费用三参数); 未知字段忽略。返回更新后账户。
+    """更新账户设置 (涨跌停排队 / 费用参数); 未知字段忽略。返回更新后账户。
 
     费用只影响之后的新成交 (与回测费用模型同口径), 已有台账不重算。
     """
@@ -298,6 +301,7 @@ def update_settings(data_dir: Path, account_id: str = DEFAULT_ACCOUNT_ID, **fiel
         for key, lo, hi in (
             ("commission_pct", 0.0, 0.01),    # 佣金率 ≤1% (100‱)
             ("stamp_tax_pct", 0.0, 0.05),     # 印花税 ≤5% (仅卖出)
+            ("transfer_fee_pct", 0.0, 0.001),  # 过户费 ≤10‱ (双边, ETF 免)
             ("slippage_bps", 0.0, 200.0),     # 滑点 ≤200bps
         ):
             v = fields.get(key)
@@ -346,12 +350,16 @@ def apply_slippage(price: float, side: str, slippage_bps: float) -> float:
     return round(max(adj, 0.01), 4)
 
 
-def buy_fee(qty: int, price: float, commission_pct: float) -> float:
-    return round(max(qty * price * commission_pct, MIN_COMMISSION), 2)
+def buy_fee(qty: int, price: float, commission_pct: float,
+            transfer_fee_pct: float = DEFAULT_TRANSFER_FEE_PCT) -> float:
+    return round(max(qty * price * commission_pct, MIN_COMMISSION) + qty * price * transfer_fee_pct, 2)
 
 
-def sell_fee(qty: int, price: float, commission_pct: float, stamp_tax_pct: float) -> float:
-    return round(max(qty * price * commission_pct, MIN_COMMISSION) + qty * price * stamp_tax_pct, 2)
+def sell_fee(qty: int, price: float, commission_pct: float, stamp_tax_pct: float,
+             transfer_fee_pct: float = DEFAULT_TRANSFER_FEE_PCT) -> float:
+    return round(
+        max(qty * price * commission_pct, MIN_COMMISSION)
+        + qty * price * (stamp_tax_pct + transfer_fee_pct), 2)
 
 
 # ── 涨跌停 (纯函数, 金融口径须测试) ─────────────────────
@@ -583,7 +591,9 @@ def create_order(
         if side == "buy":
             # 买入资金预检 (按参考价上界估算, 撮合时二次校验)
             est_price = float(ref_price) if ref_price else 0.0
-            if est_price > 0 and qty * est_price * (1 + acc["slippage_bps"] / 10000) + buy_fee(qty, est_price, acc["commission_pct"]) > acc_cash:
+            if est_price > 0 and qty * est_price * (1 + acc["slippage_bps"] / 10000) + buy_fee(
+                qty, est_price, acc["commission_pct"], acc.get("transfer_fee_pct", DEFAULT_TRANSFER_FEE_PCT),
+            ) > acc_cash:
                 return None, f"可用资金不足 (需约 {qty * est_price:.0f}, 可用 {acc_cash:.0f})"
         else:
             held = sell_capacity(data_dir, symbol, account_id)
@@ -1039,8 +1049,10 @@ def _fill_order(
                 return None
 
     stamp_tax = 0.0 if asset_type == "etf" else acc["stamp_tax_pct"]
-    fee = (buy_fee(qty, price, acc["commission_pct"]) if side == "buy"
-           else sell_fee(qty, price, acc["commission_pct"], stamp_tax))
+    # 旧账户无 transfer_fee_pct 键时按默认过户费收取 (已有台账不重算)
+    transfer = 0.0 if asset_type == "etf" else acc.get("transfer_fee_pct", DEFAULT_TRANSFER_FEE_PCT)
+    fee = (buy_fee(qty, price, acc["commission_pct"], transfer) if side == "buy"
+           else sell_fee(qty, price, acc["commission_pct"], stamp_tax, transfer))
     gross = qty * price
     if side == "buy":
         if gross + fee > float(acc["cash"]) + 1e-6:

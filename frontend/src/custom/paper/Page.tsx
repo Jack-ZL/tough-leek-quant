@@ -864,18 +864,19 @@ function CandidateCompareCard({ paper }: { paper: PaperCompareStats }) {
 
 /** 自动跟单规则列表 + 新建表单 (V2): 监控事件 → 自动下单 (按账户隔离) */
 // ================================================================
-// 费用与撮合设置 (当前账户弹窗): 佣金/印花税/滑点 + 涨跌停排队。
+// 费用与撮合设置 (当前账户弹窗): 佣金/印花税/过户费/滑点 + 涨跌停排队。
 // 只影响之后的新成交, 不重算历史台账 (口径与回测费用模型一致)。
 // ================================================================
 function FeeSettingsModal({ accId, fees, queue, onSaved, onClose }: {
 	accId: string
-	fees: { commission_pct: number; stamp_tax_pct: number; slippage_bps: number }
+	fees: { commission_pct: number; stamp_tax_pct: number; slippage_bps: number; transfer_fee_pct?: number }
 	queue: boolean
 	onSaved: () => void
 	onClose: () => void
 }) {
 	const [commissionWan, setCommissionWan] = useState((fees.commission_pct * 10000).toFixed(2))
 	const [stampQian, setStampQian] = useState((fees.stamp_tax_pct * 1000).toFixed(2))
+	const [transferWan, setTransferWan] = useState(((fees.transfer_fee_pct ?? 0.00001) * 10000).toFixed(2))
 	const [slippageBps, setSlippageBps] = useState(String(fees.slippage_bps))
 	const [queueOn, setQueueOn] = useState(queue)
 	const [err, setErr] = useState<string | null>(null)
@@ -884,6 +885,7 @@ function FeeSettingsModal({ accId, fees, queue, onSaved, onClose }: {
 		mutationFn: () => api.paperSettings({
 			commission_pct: Number(commissionWan) / 10000,   // 万 X → pct
 			stamp_tax_pct: Number(stampQian) / 1000,         // 千 X → pct
+			transfer_fee_pct: Number(transferWan) / 10000,   // 万 X → pct
 			slippage_bps: Number(slippageBps),
 			queue_limit_orders: queueOn,
 		}, accId),
@@ -896,6 +898,7 @@ function FeeSettingsModal({ accId, fees, queue, onSaved, onClose }: {
 	// 与后端 update_settings 的范围校验一致 (前端先行提示)
 	const valid = Number(commissionWan) >= 0 && Number(commissionWan) <= 100
 		&& Number(stampQian) >= 0 && Number(stampQian) <= 50
+		&& Number(transferWan) >= 0 && Number(transferWan) <= 10
 		&& Number(slippageBps) >= 0 && Number(slippageBps) <= 200
 	const inputCls = 'mt-1 w-full rounded-btn border border-border bg-base px-2 py-1.5 font-mono text-sm outline-none focus:border-accent/50'
 	return (
@@ -911,7 +914,7 @@ function FeeSettingsModal({ accId, fees, queue, onSaved, onClose }: {
 				<p className="mt-2 text-[11px] leading-relaxed text-muted">
 					仅影响之后的新成交, 已有台账与统计不重算。口径与回测费用模型一致。
 				</p>
-				<div className="mt-4 grid grid-cols-3 gap-2">
+				<div className="mt-4 grid grid-cols-2 gap-2">
 					<div>
 						<label className="block text-[11px] text-muted">佣金 (万)</label>
 						<input type="number" step="0.1" min="0" max="100" value={commissionWan} onChange={e => setCommissionWan(e.target.value)} className={inputCls} />
@@ -919,6 +922,10 @@ function FeeSettingsModal({ accId, fees, queue, onSaved, onClose }: {
 					<div>
 						<label className="block text-[11px] text-muted">股票卖出印花税 (‰)</label>
 						<input type="number" step="0.1" min="0" max="50" value={stampQian} onChange={e => setStampQian(e.target.value)} className={inputCls} />
+					</div>
+					<div>
+						<label className="block text-[11px] text-muted">股票过户费 (万, 双边)</label>
+						<input type="number" step="0.01" min="0" max="10" value={transferWan} onChange={e => setTransferWan(e.target.value)} className={inputCls} />
 					</div>
 					<div>
 						<label className="block text-[11px] text-muted">滑点 (bps)</label>
@@ -2334,10 +2341,10 @@ function AccountPanel({ acc, name, overviewQ, stats, refreshMs, onDeleted }: {
 				<button
 					onClick={() => setFeeOpen(true)}
 					className="ml-auto flex items-center gap-1 rounded-btn border border-border px-2 py-0.5 text-[11px] text-muted transition-colors hover:border-accent/40 hover:text-accent"
-					title={`佣金 ${((ov.fees?.commission_pct ?? 0) * 10000).toFixed(1)}‱ (最低5元) · 股票印花税 ${((ov.fees?.stamp_tax_pct ?? 0) * 1000).toFixed(1)}‰ 仅卖出 · 滑点 ${ov.fees?.slippage_bps ?? 0}bps — 点击调整`}
+					title={`佣金 ${((ov.fees?.commission_pct ?? 0) * 10000).toFixed(1)}‱ (最低5元) · 股票印花税 ${((ov.fees?.stamp_tax_pct ?? 0) * 1000).toFixed(1)}‰ 仅卖出 · 股票过户费 ${((ov.fees?.transfer_fee_pct ?? 0.00001) * 10000).toFixed(2)}‱ 双边 · 滑点 ${ov.fees?.slippage_bps ?? 0}bps — 点击调整`}
 				>
 					<Settings className="h-3 w-3" />
-					佣金 {((ov.fees?.commission_pct ?? 0) * 10000).toFixed(1)}‱ · 股票印花税 {((ov.fees?.stamp_tax_pct ?? 0) * 1000).toFixed(1)}‰ · 滑点 {ov.fees?.slippage_bps ?? 0}bps
+					佣金 {((ov.fees?.commission_pct ?? 0) * 10000).toFixed(1)}‱ · 股票印花税 {((ov.fees?.stamp_tax_pct ?? 0) * 1000).toFixed(1)}‰ · 过户费 {((ov.fees?.transfer_fee_pct ?? 0.00001) * 10000).toFixed(2)}‱ · 滑点 {ov.fees?.slippage_bps ?? 0}bps
 				</button>
 				<button
 					onClick={() => freezeM.mutate(ov.status !== 'frozen')}

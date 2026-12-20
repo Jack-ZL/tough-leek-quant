@@ -666,6 +666,7 @@ class StrategyBacktestConfig:
     fees_pct: float = 0.0002
     commission_pct: float | None = None
     stamp_tax_pct: float | None = None
+    transfer_fee_pct: float = 0.00001  # 过户费 万0.1 双边 (仅股票, ETF 免)
     slippage_bps: float = 5.0
     max_positions: int = 10
     max_exposure_pct: float = 1.0
@@ -692,12 +693,22 @@ class StrategyBacktestConfig:
     def __post_init__(self) -> None:
         if self.asset_type == "etf":
             self.stamp_tax_pct = 0.0
+            self.transfer_fee_pct = 0.0
         if self.price_basis not in ("qfq", "hfq", "dynamic"):
             raise ValueError("无效的策略回测复权方式")
         if self.entry_fill is None:
             self.entry_fill = self.matching
         if self.exit_fill is None:
             self.exit_fill = self.matching
+
+    def matcher_commission_pct(self) -> float:
+        """撮合器有效佣金 = 佣金 (缺省回退 fees_pct) + 过户费。
+
+        安装包撮合器只有纯比例佣金、无独立过户费项; 过户费同为双边按成交额
+        比例收取且无最低收费, 数值上等价并入佣金率。
+        """
+        base = self.commission_pct if self.commission_pct is not None else self.fees_pct
+        return base + self.transfer_fee_pct
 
 
 def _resolve_position_policy(
@@ -1867,7 +1878,7 @@ class StrategyBacktestService:
             entry_fill=config.entry_fill,
             exit_fill=config.exit_fill,
             fees_pct=config.fees_pct,
-            commission_pct=config.commission_pct,
+            commission_pct=config.matcher_commission_pct(),
             stamp_tax_pct=config.stamp_tax_pct,
             slippage_bps=config.slippage_bps,
             stop_loss_pct=stop_loss,
@@ -2658,7 +2669,7 @@ class StrategyBacktestService:
             entry_fill="close_t",
             exit_fill=config.exit_fill,
             fees_pct=config.fees_pct,
-            commission_pct=config.commission_pct,
+            commission_pct=config.matcher_commission_pct(),
             stamp_tax_pct=config.stamp_tax_pct,
             slippage_bps=config.slippage_bps,
             stop_loss_pct=stop_loss,
@@ -3474,6 +3485,7 @@ class StrategyBacktestService:
             "fees_pct": c.fees_pct,
             "commission_pct": c.commission_pct,
             "stamp_tax_pct": c.stamp_tax_pct,
+            "transfer_fee_pct": c.transfer_fee_pct,
             "slippage_bps": c.slippage_bps,
             "max_positions": c.max_positions,
             "max_exposure_pct": c.max_exposure_pct,

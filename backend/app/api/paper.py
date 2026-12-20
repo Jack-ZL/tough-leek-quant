@@ -41,6 +41,7 @@ class AccountModel(BaseModel):
     name: str | None = None
     commission_pct: float = paper.DEFAULT_COMMISSION_PCT
     stamp_tax_pct: float = paper.DEFAULT_STAMP_TAX_PCT
+    transfer_fee_pct: float = paper.DEFAULT_TRANSFER_FEE_PCT
     slippage_bps: float = paper.DEFAULT_SLIPPAGE_BPS
     queue_limit_orders: bool = False
 
@@ -58,6 +59,7 @@ class SettingsModel(BaseModel):
     queue_limit_orders: bool | None = None
     commission_pct: float | None = None   # 佣金率 (0.00025 = 万2.5)
     stamp_tax_pct: float | None = None    # 印花税 (0.001 = 千1, 仅卖出)
+    transfer_fee_pct: float | None = None  # 过户费 (0.00001 = 万0.1, 双边, ETF 免)
     slippage_bps: float | None = None     # 滑点 (5 = 5bps)
 
 
@@ -100,6 +102,7 @@ def create_account(request: Request, body: AccountModel):
             name=body.name,
             commission_pct=body.commission_pct,
             stamp_tax_pct=body.stamp_tax_pct,
+            transfer_fee_pct=body.transfer_fee_pct,
             slippage_bps=body.slippage_bps,
             queue_limit_orders=body.queue_limit_orders,
         )
@@ -159,6 +162,7 @@ def overview(request: Request, account: str = Query(paper.DEFAULT_ACCOUNT_ID)):
     prices = paper.account_closes(data_dir, acc_id, prices, dates)
     ov = paper.overview(data_dir, {**prices, **live}, account_id=acc_id, estimating=bool(live))
     ov["fees"] = {k: acc[k] for k in ("commission_pct", "stamp_tax_pct", "slippage_bps")}
+    ov["fees"]["transfer_fee_pct"] = acc.get("transfer_fee_pct", paper.DEFAULT_TRANSFER_FEE_PCT)
     return ov
 
 
@@ -293,7 +297,10 @@ def compare_accounts(request: Request):
             "name": acc.get("name") or acc_id,
             "status": acc.get("status"),
             "initial_cash": initial,
-            "fees": {k: acc.get(k) for k in ("commission_pct", "stamp_tax_pct", "slippage_bps")},
+            "fees": {
+                **{k: acc.get(k) for k in ("commission_pct", "stamp_tax_pct", "slippage_bps")},
+                "transfer_fee_pct": acc.get("transfer_fee_pct", paper.DEFAULT_TRANSFER_FEE_PCT),
+            },
             **ov,
             "pnl_pct": round((ov.get("total_pnl") or 0) / initial * 100, 2) if initial > 0 else None,
             "rounds": st.get("rounds"),
@@ -419,6 +426,7 @@ class ArenaBatchModel(BaseModel):
     name_prefix: str = ""                # 账户名前缀 (如 "第一期-", 可空)
     commission_pct: float = paper.DEFAULT_COMMISSION_PCT
     stamp_tax_pct: float = paper.DEFAULT_STAMP_TAX_PCT
+    transfer_fee_pct: float = paper.DEFAULT_TRANSFER_FEE_PCT
     slippage_bps: float = paper.DEFAULT_SLIPPAGE_BPS
     queue_limit_orders: bool = False
 
@@ -469,6 +477,7 @@ def arena_batch_create(request: Request, body: ArenaBatchModel):
                 name=acc_name,
                 commission_pct=body.commission_pct,
                 stamp_tax_pct=body.stamp_tax_pct,
+                transfer_fee_pct=body.transfer_fee_pct,
                 slippage_bps=body.slippage_bps,
                 queue_limit_orders=body.queue_limit_orders,
             )

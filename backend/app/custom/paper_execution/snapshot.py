@@ -15,7 +15,7 @@ from app.backtest.strategy import StrategyBacktestConfig
 from app.services.resource_bundle import collect_resources
 from app.strategy import config as strategy_config
 from app.strategy.engine import StrategyEngine
-from app.strategy.paper import MAX_POSITION_SYMBOLS
+from app.strategy.paper import DEFAULT_TRANSFER_FEE_PCT, MAX_POSITION_SYMBOLS
 from app.strategy.scoring import effective_scoring, effective_scoring_directions
 from app.strategy_library import adapter
 
@@ -141,6 +141,7 @@ def make_snapshot(data_dir: Path, engine, source: dict, account: dict | None = N
         raw.update(
             initial_capital=account["initial_cash"],
             **{k: account[k] for k in ("commission_pct", "stamp_tax_pct", "slippage_bps")},
+            transfer_fee_pct=account.get("transfer_fee_pct", DEFAULT_TRANSFER_FEE_PCT),
         )
     sid = raw.get("strategy_id") or source.get("strategy_id")
     if not isinstance(sid, str) or not sid:
@@ -262,6 +263,7 @@ def make_snapshot(data_dir: Path, engine, source: dict, account: dict | None = N
         "commission_pct": raw.get("commission_pct"),
         "stamp_tax_pct": raw.get("stamp_tax_pct"),
         "slippage_bps": raw.get("slippage_bps", 5.0),
+        "transfer_fee_pct": raw.get("transfer_fee_pct", DEFAULT_TRANSFER_FEE_PCT),
     }
     fees["commission_pct"] = (
         fees["commission_pct"]
@@ -271,7 +273,8 @@ def make_snapshot(data_dir: Path, engine, source: dict, account: dict | None = N
     fees["stamp_tax_pct"] = fees["stamp_tax_pct"] if fees["stamp_tax_pct"] is not None else 0.0
     for key, value in fees.items():
         number(
-            value, key, 0, {"slippage_bps": 200, "commission_pct": 0.01, "stamp_tax_pct": 0.05}[key]
+            value, key, 0,
+            {"slippage_bps": 200, "commission_pct": 0.01, "stamp_tax_pct": 0.05, "transfer_fee_pct": 0.001}[key]
         )
     # 复用资源依赖闭包，不另写策略/因子/信号解析器。额外加入冻结覆盖配置引用。
     roots = [{"kind": "strategy", "id": sid}]

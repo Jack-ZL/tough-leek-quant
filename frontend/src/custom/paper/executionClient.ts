@@ -24,7 +24,7 @@ export interface ExecutionSnapshot {
 	entry_label?: string
 	exit_label?: string
 	initial_capital: number
-	fees: { commission_pct: number; stamp_tax_pct: number; slippage_bps: number }
+	fees: { commission_pct: number; stamp_tax_pct: number; slippage_bps: number; transfer_fee_pct?: number }
 }
 
 export interface ExecutionPreview {

@@ -51,13 +51,13 @@ def _write_factor(tmp_path, day: date, factor: float, asset_type: str = "stock")
 
 # ── 纯函数口径 ──────────────────────────────────────────
 def test_fees_min_commission_and_stamp_tax_sell_only():
-    # 佣金最低 5 元: 100 股 x 10 元 x 万2.5 = 0.25 → 取 5
-    assert paper.buy_fee(100, 10.0, 0.00025) == 5.0
-    # 大额按比例: 10000 股 x 10 元 = 10万 x 万2.5 = 25
-    assert paper.buy_fee(10000, 10.0, 0.00025) == 25.0
-    # 印花税仅卖出: 25 + 10万 x 千1 = 125
-    assert paper.sell_fee(10000, 10.0, 0.00025, 0.001) == 25.0 + 100.0
-    assert paper.buy_fee(10000, 10.0, 0.001) == 100.0
+    # 佣金最低 5 元 + 过户费 0.01: 100 股 x 10 元 x 万2.5 = 0.25 → 取 5
+    assert paper.buy_fee(100, 10.0, 0.00025) == 5.01
+    # 大额按比例: 10000 股 x 10 元 = 10万 x 万2.5 = 25 + 过户费 1
+    assert paper.buy_fee(10000, 10.0, 0.00025) == 26.0
+    # 印花税仅卖出: 25 + 10万 x 千1 = 125 + 过户费 1
+    assert paper.sell_fee(10000, 10.0, 0.00025, 0.001) == 26.0 + 100.0
+    assert paper.buy_fee(10000, 10.0, 0.001) == 101.0
 
 
 def test_slippage_direction_adverse():
@@ -328,7 +328,7 @@ def test_committed_fill_recovers_before_next_quote(tmp_path, monkeypatch, failed
     assert len(paper.load_fills(tmp_path)) == 1
     recovered = paper.get_order(tmp_path, order["id"])
     assert (recovered["status"], recovered["fill_price"]) == ("filled", 10)
-    assert paper.get_account(tmp_path)["cash"] == 98_995
+    assert paper.get_account(tmp_path)["cash"] == 98_994.99  # 含过户费 0.01
     assert paper.load_positions(tmp_path)[SYM]["qty"] == 100
 
     def unexpected_replay(*args, **kwargs):
@@ -358,7 +358,7 @@ def test_partial_ledger_line_does_not_swallow_retried_fill(tmp_path):
     paper._fills_path(tmp_path).write_bytes(b'{"order_id":"')
     assert len(paper.evaluate_intraday(tmp_path, {SYM: 10})) == 1
     assert [fill["order_id"] for fill in paper.load_fills(tmp_path)] == [order["id"]]
-    assert paper.get_account(tmp_path)["cash"] == 98_995
+    assert paper.get_account(tmp_path)["cash"] == 98_994.99  # 含过户费 0.01
     assert paper.load_positions(tmp_path)[SYM]["qty"] == 100
 
 

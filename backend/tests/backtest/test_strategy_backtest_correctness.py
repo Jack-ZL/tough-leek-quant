@@ -366,6 +366,7 @@ def test_full_mode_executes_every_candidate_with_strategy_rules():
         mode="full",
         matching="open_t+1",
         fees_pct=0,
+        transfer_fee_pct=0.0,  # 零费用口径: 毛收益不受过户费影响
         slippage_bps=0,
         holding_days=1,
     ))

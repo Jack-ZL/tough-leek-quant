@@ -16,6 +16,19 @@ def test_configs_default_to_stock():
     assert StrategyBacktestConfig(strategy_id="x", symbols=None, start=date(2026, 1, 1), end=date(2026, 1, 2)).asset_type == "stock"
 
 
+def test_strategy_config_transfer_fee_default_and_etf_exempt():
+    """A 股过户费 万0.1 双边并入撮合器有效佣金; ETF 免过户费与印花税。"""
+    args = dict(strategy_id="x", symbols=None, start=date(2026, 1, 1), end=date(2026, 1, 2))
+    stock = StrategyBacktestConfig(**args)
+    assert stock.transfer_fee_pct == 0.00001
+    assert stock.matcher_commission_pct() == stock.fees_pct + 0.00001
+    custom = StrategyBacktestConfig(**args, commission_pct=0.0003)
+    assert custom.matcher_commission_pct() == 0.0003 + 0.00001
+    etf = StrategyBacktestConfig(**args, asset_type="etf")
+    assert etf.transfer_fee_pct == 0.0
+    assert etf.matcher_commission_pct() == etf.fees_pct
+
+
 def test_panel_cache_key_isolates_asset_type():
     args = (["510300"], date(2026, 1, 1), date(2026, 1, 2), None)
     k_stock = PanelCache._make_key(*args, "stock")

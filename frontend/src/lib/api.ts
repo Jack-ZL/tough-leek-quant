@@ -2479,7 +2479,7 @@ export interface PaperCompareRow {
 	name: string
 	status: 'active' | 'frozen'
 	initial_cash: number
-	fees: { commission_pct: number; stamp_tax_pct: number; slippage_bps: number }
+	fees: { commission_pct: number; stamp_tax_pct: number; slippage_bps: number; transfer_fee_pct?: number }
 	total: number
 	cash: number
 	market_value: number
@@ -2571,7 +2571,7 @@ export interface PaperOverview {
 	initial_cash?: number
 	estimating?: boolean
 	holdings?: PaperHolding[]
-	fees?: { commission_pct: number; stamp_tax_pct: number; slippage_bps: number }
+	fees?: { commission_pct: number; stamp_tax_pct: number; slippage_bps: number; transfer_fee_pct?: number }
 }
 
 export interface PaperOrder {
@@ -8385,6 +8385,7 @@ export const api = {
 		name?: string;
 		commission_pct?: number;
 		stamp_tax_pct?: number;
+		transfer_fee_pct?: number;
 		slippage_bps?: number;
 		queue_limit_orders?: boolean
 	}) =>
@@ -8397,6 +8398,7 @@ export const api = {
 		queue_limit_orders?: boolean;
 		commission_pct?: number;
 		stamp_tax_pct?: number;
+		transfer_fee_pct?: number;
 		slippage_bps?: number
 	}, account?: string) =>
 		request<{ account: PaperAccount }>(accUrl('/api/paper/settings', account), {
@@ -8490,6 +8492,7 @@ export const api = {
 		name_prefix?: string;
 		commission_pct?: number;
 		stamp_tax_pct?: number;
+		transfer_fee_pct?: number;
 		slippage_bps?: number
 	}) =>
 		request<{
