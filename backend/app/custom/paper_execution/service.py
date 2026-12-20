@@ -504,6 +504,7 @@ class ExecutionService:
                     / (1 + acc["commission_pct"] + acc.get("transfer_fee_pct", paper.DEFAULT_TRANSFER_FEE_PCT)
                        + acc["slippage_bps"] / 10000),
                     price,
+                    symbol,
                 )
                 if qty <= 0:
                     self._event(state, symbol, "buy", "signal", "预算不足一手，未下单")
@@ -568,7 +569,7 @@ class ExecutionService:
                 continue
             capacity = paper.sell_capacity(self.data_dir, symbol, state["account"])
             qty = (
-                int(max(0, capacity[0] - capacity[1]) // paper.LOT_SIZE) * paper.LOT_SIZE
+                paper.normalize_qty(max(0, capacity[0] - capacity[1]), symbol)
                 if capacity
                 else 0
             )

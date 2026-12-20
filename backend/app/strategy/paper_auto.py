@@ -161,7 +161,10 @@ def _in_cooldown(
     return False
 
 
-def _sizing_qty(data_dir: Path, rule: dict, ref_price: float, account_id: str) -> int:
+def _sizing_qty(
+    data_dir: Path, rule: dict, ref_price: float, account_id: str,
+    symbol: str, asset_type: str = "stock",
+) -> int:
     if ref_price <= 0:
         return 0
     if rule["size_mode"] == "fixed_amount":
@@ -173,7 +176,7 @@ def _sizing_qty(data_dir: Path, rule: dict, ref_price: float, account_id: str) -
         nav_rows = paper.load_nav(data_dir, account_id)
         equity = nav_rows[-1]["nav"] if nav_rows else float(acc["cash"])
         amount = equity * float(rule["size_value"]) / 100.0
-    return paper.qty_from_amount(amount, ref_price)
+    return paper.qty_from_amount(amount, ref_price, symbol, asset_type)
 
 
 def _position_slots_used(data_dir: Path, account_id: str) -> set[str]:
@@ -260,7 +263,7 @@ def on_rule_events(data_dir: Path, events: list[dict], account_id: str = paper.D
                                 rule["name"], symbol, max_positions, ", ".join(sorted(used)) or "空",
                             )
                             continue
-                    qty = _sizing_qty(data_dir, rule, float(price), account_id)
+                    qty = _sizing_qty(data_dir, rule, float(price), account_id, symbol, asset_type)
                 else:
                     # auto 的出场卖出 = 全平该标的 (策略出场语义); 固定 sell 规则仍按 sizing。
                     if rule.get("side") == "auto":
@@ -268,14 +271,17 @@ def on_rule_events(data_dir: Path, events: list[dict], account_id: str = paper.D
                         if qty <= 0:
                             continue  # 未持仓, 出场信号无意义
                     else:
-                        qty = _sizing_qty(data_dir, rule, float(price), account_id)
+                        qty = _sizing_qty(data_dir, rule, float(price), account_id, symbol, asset_type)
                         # 金额换算的股数与实际持仓对不上: 以可卖余量封顶, 金额设足够大即清仓
                         held = paper.sell_capacity(data_dir, symbol, account_id)
                         if held is None:
                             continue
                         available, pending_sell = held
                         remaining = available - pending_sell
-                        qty = min(qty, remaining if asset_type == "etf" else paper.normalize_qty(remaining))
+                        qty = min(
+                            qty,
+                            remaining if asset_type == "etf" else paper.normalize_qty(remaining, symbol, asset_type),
+                        )
                 if qty <= 0:
                     logger.info("paper auto %s: %s 金额不足以一手 (价 %s)", rule["name"], symbol, price)
                     continue

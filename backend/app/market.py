@@ -34,9 +34,10 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
-from datetime import date, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from datetime import time as dt_time
 from enum import StrEnum
+from functools import lru_cache
 
 __all__ = [
     "CN_RULES",
@@ -48,6 +49,7 @@ __all__ = [
     "assert_symbol_market",
     "clear_half_days",
     "cn_exchange_of",
+    "cn_order_quantity",
     "currency_symbol",
     "half_day_close",
     "infer_market",
@@ -434,6 +436,69 @@ def cn_exchange_of(symbol: object) -> str | None:
         return None
     suffix = text.rsplit(".", 1)[-1]
     return suffix if suffix in _CN_EXCHANGE_SUFFIXES else None
+
+
+# ================================================================
+# A 股申报数量 — 板块级规则, 接入包内版本化 quantity 预设
+#
+# ``CN_RULES.lot_size`` 是市场级默认整手 (主板 100), 但科创板/北交所的
+# 申报单位是**板块级**差异 (200+1 / 100+1), 与市场级 lot_size 不同维度。
+# 规则真源在 packages/tivelo-market-cn 的 quantity 预设 (digest 锁定),
+# 这里只做 symbol → 板块分类与按生效日选择, 不在 backend 另写一份数字。
+# ================================================================
+
+#: 申报数量预设版本 (包内 digest 锁定, 不触网)。升级包版本时同步核对。
+_CN_QUANTITY_PRESET_VERSION = "2026.2.0"
+
+
+@lru_cache(maxsize=1)
+def _cn_quantity_preset():
+    from tivelo_market_cn.quantity_presets import load_quantity_preset
+
+    return load_quantity_preset(version=_CN_QUANTITY_PRESET_VERSION)
+
+
+def _cn_equity_venue_board(symbol: str) -> tuple[str, str]:
+    """symbol → (包分类 venue_id, board)。板块前缀判据与 price_limits 一致。"""
+    if symbol.endswith(".BJ"):
+        return ("XBSE", "beijing")
+    if symbol.startswith(("688", "689")):
+        return ("XSHG", "star")
+    if symbol.startswith(("300", "301", "302")):
+        return ("XSHE", "chinext")
+    if symbol.endswith(".SH") or symbol.startswith("6"):
+        return ("XSHG", "main")
+    return ("XSHE", "main")
+
+
+def cn_order_quantity(symbol: str, trade_date: date | None = None) -> tuple[int, int]:
+    """A 股股票连续竞价申报数量 ``(最低数量, 递增单位)``。
+
+    主板/创业板 100 股起、100 股递增; 科创板 200 股起、1 股递增;
+    北交所 100 股起、1 股递增。取自包内 quantity 预设, 按交易日选
+    ``effective_from`` 最新且已生效的 schedule (限价/市价的最低与递增一致)。
+
+    ⚠️ 刻意不走 ``resolve_quantity_rules`` 的知识时点门控 (``available_at``):
+    预设内来源的 retrieved_at 晚至 2026-11, 门控会让此前所有交易日报
+    RULES_UNAVAILABLE。模拟盘校验的是「该交易日生效的申报规则」, 不是
+    「当时能否查到规则」, 故只按 effective_from 选择。
+
+    ETF 不适用本函数 (恒 100 整手), 由调用方按 asset_type 分流。
+    无生效规则 (早于预设覆盖) 时抛 ValueError, 不静默兜底主板。
+    """
+    assert_symbol_market(symbol, Market.CN)
+    venue, board = _cn_equity_venue_board(symbol)
+    day = trade_date or datetime.now(_UTC8).date()
+    candidates = [
+        r
+        for r in _cn_quantity_preset().contents.schedules
+        if (r.venue_id, r.board) == (venue, board) and r.effective_from <= day
+    ]
+    if not candidates:
+        raise ValueError(f"{symbol} 在 {day} 无生效的申报数量规则 (预设覆盖不足)")
+    rule = max(candidates, key=lambda r: r.effective_from)
+    terms = rule.order_quantities[0]
+    return int(terms.buy_minimum), int(terms.buy_increment)
 
 
 # ================================================================

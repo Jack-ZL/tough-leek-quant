@@ -44,6 +44,7 @@ from pathlib import Path
 import polars as pl
 
 from app.etf_rules import etf_rules, is_etf_symbol, tick_price
+from app.market import cn_order_quantity
 from app.market_time import CN_TZ, cn_now, cn_today
 from app.parquet import parquet_glob, scan_daily_parquet
 from app.price_limits import (
@@ -75,7 +76,7 @@ MAX_POSTPONE_DAYS = 3             # 顺延上限: 连续 N 个交易日无法成
 # 不能按当日这个价成交 (下单时价格已知), 留到下一交易日结算
 _SESSION_OPEN = _time(9, 30)
 _SESSION_CLOSE = _time(15, 0)
-LOT_SIZE = 100                     # 一手 100 股 (股票/ETF 同)
+LOT_SIZE = 100                     # ETF/主板整手; 科创/北交申报单位见 quantity_terms
 MAX_POSITION_SYMBOLS = 50          # 持仓标的数上限 (防误操作)
 DEFAULT_ACCOUNT_ID = "default"
 _ACCOUNT_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,32}$")
@@ -404,16 +405,32 @@ def limit_prices(
 
 
 # ── 数量 (纯函数) ───────────────────────────────────────
-def normalize_qty(qty: int) -> int:
-    """下取整到百股整数倍。"""
-    return int(qty // LOT_SIZE) * LOT_SIZE
+def quantity_terms(symbol: str, asset_type: str, day: _date | None = None) -> tuple[int, int]:
+    """申报数量 ``(最低数量, 递增单位)``。ETF 恒 100 整手; 股票按板块规则
+    (科创板 200+1 / 北交所 100+1 / 其余 100 整手, 见 market.cn_order_quantity)。"""
+    if asset_type == "etf":
+        return LOT_SIZE, LOT_SIZE
+    return cn_order_quantity(symbol, day or cn_today())
 
 
-def qty_from_amount(amount: float, ref_price: float) -> int:
-    """按金额估算数量: 金额 / 参考价 向下取整到百股 (未计费用, 手续费从现金扣)。"""
+def normalize_qty(qty: int, symbol: str | None = None, asset_type: str = "stock") -> int:
+    """向下取整到合法申报数量 (主板/ETF 整手; 科创/北交按最低+递增)。
+
+    不传 symbol 按主板 100 整手。
+    """
+    minimum, increment = quantity_terms(symbol, asset_type) if symbol else (LOT_SIZE, LOT_SIZE)
+    if qty < minimum:
+        return 0
+    return minimum + (qty - minimum) // increment * increment
+
+
+def qty_from_amount(
+    amount: float, ref_price: float, symbol: str | None = None, asset_type: str = "stock",
+) -> int:
+    """按金额估算数量: 金额 / 参考价 向下取整到合法申报数量 (未计费用, 手续费从现金扣)。"""
     if ref_price <= 0:
         return 0
-    return normalize_qty(int(amount / ref_price))
+    return normalize_qty(int(amount / ref_price), symbol, asset_type)
 
 
 # ── 订单 ────────────────────────────────────────────────
@@ -577,15 +594,22 @@ def create_order(
 
         if qty is None and amount is None:
             return None, "qty 与 amount 必须提供一个"
+        min_qty, qty_inc = quantity_terms(symbol, asset_type)
         if qty is None:
             if ref_price is None or ref_price <= 0:
                 return None, "amount 模式需要参考价 ref_price"
-            qty = qty_from_amount(float(amount), ref_price)
+            qty = qty_from_amount(float(amount), ref_price, symbol, asset_type)
             if qty <= 0:
-                return None, f"金额不足以买一手 (参考价 {ref_price})"
+                return None, f"金额不足最低申报数量 {min_qty} 股 (参考价 {ref_price})"
         qty = int(qty)
-        if qty <= 0 or (qty % LOT_SIZE != 0 and not (asset_type == "etf" and side == "sell")):
-            return None, f"数量必须是 {LOT_SIZE} 的整数倍"
+        if qty <= 0 or (
+            (qty < min_qty or (qty - min_qty) % qty_inc != 0)
+            and not (asset_type == "etf" and side == "sell")
+        ):
+            return None, (
+                f"数量必须是 {qty_inc} 的整数倍" if min_qty == qty_inc
+                else f"数量须不低于 {min_qty} 股且按 {qty_inc} 股递增"
+            )
 
         acc_cash = float(acc["cash"])
         if side == "buy":
@@ -600,7 +624,7 @@ def create_order(
             if held is None:
                 return None, f"无 {symbol} 持仓, 不能卖出"
             available, pending_sell = held
-            if qty % LOT_SIZE and qty != available - pending_sell:
+            if asset_type == "etf" and qty % LOT_SIZE and qty != available - pending_sell:
                 return None, "ETF 不足一手的余量应一次卖出"
             if qty > available:
                 return None, f"可卖数量不足: 可卖 {available}, 请求数量 {qty}"

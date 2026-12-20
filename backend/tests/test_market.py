@@ -28,6 +28,7 @@ from app.market import (
     assert_symbol_market,
     clear_half_days,
     cn_exchange_of,
+    cn_order_quantity,
     half_day_close,
     infer_market,
     is_a_share_symbol,
@@ -354,6 +355,26 @@ def test_cn_exchange_of():
     assert cn_exchange_of("920001.BJ") == "BJ"
     assert cn_exchange_of("00700.HK") is None
     assert cn_exchange_of("garbage") is None
+
+
+def test_cn_order_quantity_rules_from_package_preset():
+    """申报数量按板块取包内 quantity 预设: 主板/创业 100 整手, 科创 200+1, 北交 100+1。"""
+    d = date(2026, 12, 1)
+    assert cn_order_quantity("600519.SH", d) == (100, 100)
+    assert cn_order_quantity("000001.SZ", d) == (100, 100)
+    assert cn_order_quantity("300750.SZ", d) == (100, 100)
+    assert cn_order_quantity("688981.SH", d) == (200, 1)
+    assert cn_order_quantity("689009.SH", d) == (200, 1)  # 科创板 CDR
+    assert cn_order_quantity("832000.BJ", d) == (100, 1)
+    assert cn_order_quantity("920001.BJ", d) == (100, 1)
+    # 按交易日选生效规则: 2023-04-10 全面注册制首日主板仍 100 整手
+    assert cn_order_quantity("600519.SH", date(2023, 4, 10)) == (100, 100)
+    # 早于预设覆盖 → 抛错, 不静默兜底主板
+    with pytest.raises(ValueError, match="申报数量规则"):
+        cn_order_quantity("688981.SH", date(2019, 7, 22))
+    # 港股无 A 股申报单位概念 → 护栏当场报错
+    with pytest.raises(SymbolMarketMismatchError):
+        cn_order_quantity("00700.HK", d)
 
 
 # ================================================================

@@ -657,8 +657,16 @@ function OrderForm({ acc, holdings = [], onDone }: { acc: string; holdings?: Pap
 	})
 
 	const clearEtf = sellPos?.asset_type === 'etf' && Number(qty) === sellPos.available_qty
+	// 申报单位与后端 market.cn_order_quantity 同判据 (688/689 前缀 / .BJ 后缀):
+	// 科创 200 起 1 股递增, 北交 100 起 1 股递增, 其余 100 整手。
+	// 不用 boardTag — 它是展示标且有已知缺口 (920 北交新码不挂标)。
+	const sym = symbol.trim().toUpperCase()
+	const isStar = /^68[89]/.test(sym)
+	const minQty = isStar ? 200 : 100
+	const qtyInc = isStar || sym.endsWith('.BJ') ? 1 : 100
+	const qtyValid = Number(qty) >= minQty && (Number(qty) - minQty) % qtyInc === 0
 	const canSubmit = symbol.trim().length >= 6
-		&& (qtyMode === 'qty' ? Number(qty) > 0 && (Number(qty) % 100 === 0 || clearEtf) : Number(amount) > 0)
+		&& (qtyMode === 'qty' ? Number(qty) > 0 && (qtyValid || clearEtf) : Number(amount) > 0)
 		&& (side === 'buy' || (!!sellPos && (qtyMode === 'qty' ? Number(qty) <= sellPos.available_qty : sellPos.available_qty >= 100)))
 
 	// 标的联想: 代码 / 中文名 / 拼音首字母, 与自选搜索同一后端 (ETF 可一并搜出)
@@ -723,7 +731,8 @@ function OrderForm({ acc, holdings = [], onDone }: { acc: string; holdings?: Pap
 				<div>
 					<div className="flex items-center justify-between">
 						<label className="text-[11px] text-muted">{qtyMode !== 'qty' ? '金额 (元, 按最近收盘价折算)'
-							: sellPos?.asset_type === 'etf' ? '数量（整手或全部可卖份额）' : '数量 (股, 100 的整数倍)'}</label>
+							: sellPos?.asset_type === 'etf' ? '数量（整手或全部可卖份额）'
+							: qtyInc === 1 ? `数量 (股, ${minQty} 起 1 股递增)` : '数量 (股, 100 的整数倍)'}</label>
 						<div className="flex gap-1 text-[10px]">
 							{(['qty', 'amount'] as const).map(mo => (
 								<button

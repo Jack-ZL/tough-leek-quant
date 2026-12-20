@@ -85,6 +85,48 @@ def test_qty_from_amount_floors_to_lot():
     assert paper.qty_from_amount(99_000.0, 100.0) == 900
 
 
+def test_star_board_order_quantity_200_plus_one(tmp_path):
+    """科创板 200 股起、1 股递增: 201~299 股是合法委托, 不得按 100 整手误拒。"""
+    _cap_account(tmp_path)
+    order, err = paper.create_order(tmp_path, "688981.SH", "buy", qty=250, ref_price=50.0)
+    assert err is None and order["qty"] == 250
+    _, err = paper.create_order(tmp_path, "688981.SH", "buy", qty=199, ref_price=50.0)
+    assert err is not None  # 低于最低申报 200 股
+
+
+def test_bj_board_order_quantity_100_plus_one(tmp_path):
+    """北交所 100 股起、1 股递增: 101 股合法, 99 股拒绝。"""
+    _cap_account(tmp_path)
+    order, err = paper.create_order(tmp_path, "832000.BJ", "buy", qty=101, ref_price=10.0)
+    assert err is None and order["qty"] == 101
+    _, err = paper.create_order(tmp_path, "832000.BJ", "buy", qty=99, ref_price=10.0)
+    assert err is not None
+
+
+def test_qty_from_amount_respects_board_quantity():
+    # 科创板 1 股递增: 250 股不被砍到 200; 不足 200 股归 0
+    assert paper.qty_from_amount(25_000.0, 100.0, symbol="688981.SH") == 250
+    assert paper.qty_from_amount(19_900.0, 100.0, symbol="688981.SH") == 0
+    # 北交所 100 股起 1 股递增
+    assert paper.qty_from_amount(10_100.0, 100.0, symbol="832000.BJ") == 101
+    # 主板仍 100 整手
+    assert paper.qty_from_amount(99_000.0, 100.0, symbol="600519.SH") == 900
+
+
+def test_star_board_partial_sell_not_rounded_to_100(tmp_path, monkeypatch):
+    """科创板持仓 500 股可卖 250 股 — 不得被「ETF 零股须一次性」校验误拒。"""
+    day = date(2026, 9, 24)
+    monkeypatch.setattr(paper, "cn_today", lambda: day)
+    _cap_account(tmp_path)
+    paper._append_fill(tmp_path, {
+        "symbol": "688981.SH", "date": (day - timedelta(days=1)).isoformat(),
+        "side": "buy", "qty": 500, "price": 50.0, "fee": 10.0,
+    })
+    paper.rebuild_positions(tmp_path)
+    order, err = paper.create_order(tmp_path, "688981.SH", "sell", qty=250, ref_price=55.0)
+    assert err is None and order["qty"] == 250
+
+
 # ── 下单校验 ────────────────────────────────────────────
 def test_create_order_requires_account(tmp_path):
     with pytest.raises(ValueError, match="尚未创建"):
