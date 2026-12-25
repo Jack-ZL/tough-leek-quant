@@ -114,7 +114,7 @@ function SeatMasterDetail({ rows }: { rows: DragonTigerSearchSeatRow[] }) {
 							role="tab"
 							aria-selected={on}
 							onClick={() => setSelected(s.name ?? '')}
-							className={cn('w-full text-left px-2 py-1.5 rounded', on ? 'bg-accent/10' : 'hover:bg-accent/5')}
+							className={cn('w-full text-left px-2 py-1.5 rounded text-xs', on ? 'bg-accent/10' : 'hover:bg-accent/5')}
 						>
 							<span className="flex items-baseline gap-2">
 								<span title={s.name ?? undefined} className={cn('flex-1 min-w-0 truncate font-medium', on ? 'text-accent' : 'text-foreground')}>

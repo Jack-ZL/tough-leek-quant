@@ -243,3 +243,91 @@ def test_get_dragon_tiger_normalizes_provider_null_thscode(data_dir, monkeypatch
     payload = dt.get_dragon_tiger(data_dir, date(2026, 8, 28))
     assert payload["state"] == "ok"
     assert payload["all"]["stock_items"][0]["thscode"] == "002731.SZ"
+
+
+# ---- 当日快照缓存 + 次日定版 (2026-12-25 用户反馈: 检索页停在旧日期) ----
+# 旧策略「当日不缓存」导致每日复盘现拉当日榜却从不落盘, 检索页(纯本地)无新日期。
+# 新策略: 当日已发布也落快照 (cached_on=当日), 次日首读/盘后管道现拉定版覆写。
+
+def _read_cache(data_dir: Path, iso: str) -> dict:
+    return json.loads((data_dir / "dragon_tiger" / f"date={iso}.json").read_text(encoding="utf-8"))
+
+
+def test_today_published_writes_same_day_snapshot(data_dir, monkeypatch):
+    monkeypatch.setattr(dt, "cn_today", lambda: date(2026, 8, 28))
+    _use_provider(monkeypatch, _FakeProvider())
+    out = dt.get_dragon_tiger(data_dir, None)
+    assert out["state"] == "ok" and out["trade_date"] == "2026-08-28"
+    assert _read_cache(data_dir, "2026-08-28")["cached_on"] == "2026-08-28"
+
+
+def test_next_day_read_refreshes_same_day_snapshot(data_dir, monkeypatch):
+    monkeypatch.setattr(dt, "cn_today", lambda: date(2026, 8, 28))
+    provider = _use_provider(monkeypatch, _FakeProvider())
+    dt.get_dragon_tiger(data_dir, None)
+    provider.calls.clear()
+
+    # 次日: 08-28 变历史但缓存是当日快照 → 现拉定版覆写
+    monkeypatch.setattr(dt, "cn_today", lambda: date(2026, 8, 29))
+    out = dt.get_dragon_tiger(data_dir, None)
+    assert out["state"] == "ok"
+    assert len(provider.calls) == 3
+    assert _read_cache(data_dir, "2026-08-28")["cached_on"] == "2026-08-29"
+
+    provider.calls.clear()
+    dt.get_dragon_tiger(data_dir, date(2026, 8, 28))  # 已定版 → 纯本地
+    assert provider.calls == []
+
+
+def test_legacy_cache_without_cached_on_hits_directly(data_dir, monkeypatch):
+    cache = data_dir / "dragon_tiger" / "date=2026-08-27.json"
+    cache.parent.mkdir(parents=True, exist_ok=True)
+    cache.write_text(json.dumps({
+        "state": "ok", "trade_date": "2026-08-27",
+        "all": {"stock_items": []}, "org": {"stock_items": []},
+        "hot_money": {"hot_money_items": []},
+    }), encoding="utf-8")
+    monkeypatch.setattr(dt, "cn_today", lambda: date(2026, 8, 29))
+    provider = _use_provider(monkeypatch, _FakeProvider())
+    out = dt.get_dragon_tiger(data_dir, date(2026, 8, 27))
+    assert out["state"] == "ok"
+    assert provider.calls == []  # 旧缓存无 cached_on → 视为定版, 不刷新
+
+
+def test_fallback_prev_refreshes_stale_snapshot(data_dir, monkeypatch):
+    monkeypatch.setattr(dt, "cn_today", lambda: date(2026, 8, 27))
+    _use_provider(monkeypatch, _FakeProvider())
+    dt.get_dragon_tiger(data_dir, date(2026, 8, 27))  # 当日快照 cached_on=08-27
+
+    # 次日 08-28 未发布 → 回退 08-27; 旧缓存是当日快照 → 现拉定版而非直接返回
+    monkeypatch.setattr(dt, "cn_today", lambda: date(2026, 8, 29))
+    provider = _use_provider(monkeypatch, _FakeProvider(fail_dates={"2026-08-28"}))
+    out = dt.get_dragon_tiger(data_dir, date(2026, 8, 28))
+    assert out["state"] == "fallback_prev"
+    assert ("all", "2026-08-27") in provider.calls
+    assert _read_cache(data_dir, "2026-08-27")["cached_on"] == "2026-08-29"
+
+
+def test_finalize_stale_caches(data_dir, monkeypatch):
+    monkeypatch.setattr(dt, "cn_today", lambda: date(2026, 8, 27))
+    _use_provider(monkeypatch, _FakeProvider())
+    dt.get_dragon_tiger(data_dir, date(2026, 8, 27))  # 当日快照 → 待定版
+    dt.get_dragon_tiger(data_dir, date(2026, 8, 26))  # 历史落盘 cached_on≠榜单日 → 已定版
+
+    monkeypatch.setattr(dt, "cn_today", lambda: date(2026, 8, 29))
+    provider = _use_provider(monkeypatch, _FakeProvider())
+    assert dt.finalize_stale_caches(data_dir) == ["2026-08-27"]
+    assert all(d != "2026-08-26" for _, d in provider.calls)  # 定版过的不重拉
+    assert dt.finalize_stale_caches(data_dir) == []  # 幂等
+
+
+def test_finalize_fail_soft_keeps_snapshot(data_dir, monkeypatch):
+    monkeypatch.setattr(dt, "cn_today", lambda: date(2026, 8, 27))
+    _use_provider(monkeypatch, _FakeProvider())
+    dt.get_dragon_tiger(data_dir, date(2026, 8, 27))
+
+    monkeypatch.setattr(dt, "cn_today", lambda: date(2026, 8, 29))
+    _use_provider(monkeypatch, _FakeProvider(fail_dates={"2026-08-27"}))
+    assert dt.finalize_stale_caches(data_dir) == []
+    # 拉取失败保留快照等下次重试, 不丢数据
+    assert _read_cache(data_dir, "2026-08-27")["cached_on"] == "2026-08-27"

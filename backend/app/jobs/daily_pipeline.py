@@ -910,6 +910,18 @@ def run_now(
         logger.warning("paper_settle failed (soft): %s", e)
         stage_errors.append(f"paper_settle: {e}")
 
+    # Step 2.9: 龙虎榜缓存定版 — 昨日复盘落的「当日快照」(cached_on==榜单日)
+    # 现拉终版覆写 (含盘后补充披露), 检索页纯本地读缓存即可拿到定版数据。
+    # 软失败: 不阻断主管道, 快照保留等下次重试。
+    try:
+        emit("lhb_finalize", 94, "龙虎榜缓存定版…")
+        from app.services import dragon_tiger as _dt_svc
+        finalized = _dt_svc.finalize_stale_caches(repo.store.data_dir)
+        emit("lhb_finalize", 95, f"龙虎榜定版 {len(finalized)} 天" if finalized else "龙虎榜缓存无需定版")
+    except Exception as e:  # noqa: BLE001
+        logger.warning("lhb_finalize failed (soft): %s", e)
+        stage_errors.append(f"lhb_finalize: {e}")
+
     # Step 3: 刷新视图
     emit("refresh_views", 95, "刷新 DuckDB 视图…")
     _refresh_views(repo)

@@ -7,6 +7,8 @@ source_unavailable 状态, 前端降级提示。
 数据契约 (实测 2026-08, 文档的 limit_reason/amount 实际不返回):
 - 三榜一次取齐: all/org 为股票表 (org 额外带机构 4 字段), hot_money 为席位表
 - 历史榜单不可变 → 按日落 JSON 缓存 (data/dragon_tiger/date=YYYY-MM-DD.json)
+- 当日已发布也落快照 (cached_on=当日), 次日首读/盘后管道现拉定版覆写
+  (盘后补充披露以定版为准; 盘中现拉路径不受缓存影响)
 - 当日榜单盘中未发布 → 自动回退上一交易日并标记 state=fallback_prev
 
 日期解析: 接口对显式非交易日报 code=1002, 本层用本地 kline_daily 分区日期
@@ -213,6 +215,11 @@ def _store_cache(path: Path, payload: dict) -> None:
     tmp.replace(path)
 
 
+def _is_stale_snapshot(cached: dict, d: date_cls) -> bool:
+    """当日快照 (cached_on == 榜单日) 次日需现拉定版; 旧缓存无 cached_on 视为定版。"""
+    return cached.get("cached_on") == d.isoformat()
+
+
 def get_dragon_tiger(data_dir: Path, target: date_cls | None = None) -> dict:
     """取龙虎榜 (三榜)。返回给前端的统一容器。
 
@@ -229,7 +236,7 @@ def get_dragon_tiger(data_dir: Path, target: date_cls | None = None) -> dict:
     # 历史日缓存优先 (纯本地, 不触发插件注册表加载)
     if trade_date is not None and trade_date < today:
         cached = _load_cache(_cache_path(data_dir, trade_date))
-        if cached is not None:
+        if cached is not None and not _is_stale_snapshot(cached, trade_date):
             return cached
 
     provider = _provider()
@@ -253,10 +260,12 @@ def get_dragon_tiger(data_dir: Path, target: date_cls | None = None) -> dict:
             "trade_date": raw["all"].get("trade_date"),
             **raw,
         }
-        # 历史日不可变 → 落缓存; 当日不缓存 (盘中 fallback / 盘后补充都以现拉为准)
-        if actual is not None and actual < today:
+        # 历史日不可变 → 落缓存; 当日已发布落快照 (cached_on=当日),
+        # 次日首读/盘后管道现拉定版 (含盘后补充披露); 当日现拉路径不读缓存不受影响
+        if actual is not None:
             with contextlib.suppress(OSError):
-                _store_cache(_cache_path(data_dir, actual), payload)
+                _store_cache(_cache_path(data_dir, actual),
+                             {**payload, "cached_on": today.isoformat()})
         return payload
     except (FuyaoError, ProviderRequestError) as e:
         # 显式日期失败 (当日未发布 / 边界日) → 回退上一交易日一次
@@ -265,7 +274,7 @@ def get_dragon_tiger(data_dir: Path, target: date_cls | None = None) -> dict:
             if prev is not None:
                 try:
                     cached_prev = _load_cache(_cache_path(data_dir, prev))
-                    if cached_prev is not None:
+                    if cached_prev is not None and not _is_stale_snapshot(cached_prev, prev):
                         base = dict(cached_prev)
                         base.pop("state", None)
                         return {**base, "state": "fallback_prev", "requested_date": explicit}
@@ -276,12 +285,34 @@ def get_dragon_tiger(data_dir: Path, target: date_cls | None = None) -> dict:
                         **raw_prev,
                     }
                     with contextlib.suppress(OSError):
-                        _store_cache(_cache_path(data_dir, prev), {**base, "state": "ok"})
+                        _store_cache(_cache_path(data_dir, prev),
+                                     {**base, "state": "ok", "cached_on": today.isoformat()})
                     return {**base, "state": "fallback_prev", "requested_date": explicit}
                 except (FuyaoError, ProviderRequestError):
                     pass
         logger.warning("龙虎榜拉取失败: %s", e)
         return {"state": "no_data", "message": str(e)}
+
+
+def finalize_stale_caches(data_dir: Path) -> list[str]:
+    """把缓存里的当日快照现拉定版 (盘后管道调用), 返回成功定版的日期。
+
+    仅处理 cached_on == 榜单日 的快照 (含盘后补充披露的终版覆写);
+    逐日 fail-soft: 单日拉取失败保留快照等下次重试, 不影响其余日期。
+    """
+    out: list[str] = []
+    for d in _cached_dates(data_dir):
+        cached = _load_cache(_cache_path(data_dir, d))
+        if cached is None or not _is_stale_snapshot(cached, d):
+            continue
+        try:
+            payload = get_dragon_tiger(data_dir, d)
+        except Exception:  # noqa: BLE001 — 定版失败不阻断管道
+            logger.warning("龙虎榜定版失败 %s (soft)", d, exc_info=True)
+            continue
+        if payload.get("state") == "ok" and payload.get("trade_date") == d.isoformat():
+            out.append(d.isoformat())
+    return out
 
 
 def _cached_dates(data_dir: Path) -> list[date_cls]:
