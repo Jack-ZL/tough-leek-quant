@@ -665,6 +665,9 @@ def test_plugin_registered_by_loader():
     """内置插件扫描: eastmoney 免 Key 恒可用, datasets 声明驱动路由与设置页卡片。"""
     from app.data_providers import custom as custom_sources
 
+    # 进程级注册表可能被先跑的测试 (如数据目录迁移的隔离 restore) 重置,
+    # 这里显式按当前真实配置目录重扫, 不依赖其他测试留下的注册状态。
+    custom_sources.load_all()
     plugins = {p["name"]: p for p in custom_sources.list_plugins()}
     em = plugins.get("eastmoney")
     assert em is not None and em["available"] is True

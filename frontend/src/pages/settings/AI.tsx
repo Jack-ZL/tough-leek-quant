@@ -27,13 +27,10 @@ import runningHubLogo from './ai-logos/runninghub.png'
 import x6Logo from './ai-logos/x6.png'
 import { AnchorWrap } from '@/lib/useCardFlash'
 import { copyText } from '@/lib/clipboard'
-import { bandDiscountLabel, loadSponsorModelItems } from '@/lib/sponsor-discount'
-
-// 折扣率 → 中文折数: 0.6→"6折", 0.35→"3.5折", 0.2→"2折"
-const fmtDiscount = (rate: number) => {
-	const fold = Math.round(rate * 100) / 10
-	return `${Number.isInteger(fold) ? fold : fold.toFixed(1)}折`
-}
+import {
+	bandDiscountLabel, fmtFold, loadSponsorModelItems, MODELFLARE_PROMO_URL,
+	RUNNINGHUB_MEDIA_URL, RUNNINGHUB_MODELS_URL, RUNNINGHUB_PROMO, useDeepSeekFlashOffer,
+} from '@/lib/sponsor-discount'
 
 // P1-15 第三批: 实测时间 ISO → 紧凑显示 "11-01 18:20" (档案"已验证"徽章用)
 const fmtVerifiedAt = (iso: string) => {
@@ -146,7 +143,7 @@ type AiPreset = {
 	websiteLabel: string
 	description: ReactNode
 	custom?: boolean
-	sponsor?: boolean
+	sponsorBadge?: '优惠' | '合作伙伴'
 	modelCatalog?: 'runninghub'
 	/** 除 url 精确匹配外的域名特征 (官方备用域/专线入口, 如千问 token-plan 端点) */
 	hostHints?: string[]
@@ -167,30 +164,54 @@ const presetMeta = (p: AiPreset) => {
 	}
 }
 
-/** Modelflare 优惠码: 点击一键复制, 保持 code 节点纯文本便于选中与测试。 */
-function ModelflareCoupon({ code }: { code: string }) {
-	const [copied, setCopied] = useState(false)
-	const handleCopy = async () => {
-		if (await copyText(code)) {
-			setCopied(true)
-			window.setTimeout(() => setCopied(false), 1800)
-		}
-	}
+function RunningHubIntro() {
+	const offer = useDeepSeekFlashOffer()
 	return (
-		<span className="mt-2 inline-flex flex-wrap items-center gap-x-2 gap-y-1">
+		<>
+			赞助商 RunningHub · <span className="inline-block">{RUNNINGHUB_PROMO.catalog}</span>
+			{offer && <> · <strong className="inline-block font-medium text-amber-600 dark:text-amber-400">{offer}</strong></>}
+			<span className="mt-1 block">
+				<a
+					href={RUNNINGHUB_MEDIA_URL}
+					target="_blank"
+					rel="noopener noreferrer sponsored"
+					className="inline-flex items-center gap-1 font-medium text-amber-600 hover:underline dark:text-amber-400"
+				>
+					官网生图与视频<ExternalLink aria-hidden="true" className="h-3 w-3" />
+				</a>
+				{' · '}{RUNNINGHUB_PROMO.image}，<span className="inline-block">
+					{RUNNINGHUB_PROMO.videoTool}低至 <strong className="font-medium text-amber-600 dark:text-amber-400">{RUNNINGHUB_PROMO.videoPrice}</strong>
+				</span>
+			</span>
+		</>
+	)
+		}
+
+function ModelflareCoupon({ code }: { code: string }) {
+	const [copied, setCopied] = useState<boolean | null>(null)
+	useEffect(() => {
+		if (copied === null) return
+		const timer = window.setTimeout(() => setCopied(null), 1800)
+		return () => window.clearTimeout(timer)
+	}, [copied])
+
+	return (
+		<span className="mt-2 inline-flex max-w-full flex-wrap items-center gap-x-2 gap-y-1">
 			<span className="font-medium text-foreground/80">优惠码</span>
 			<button
 				type="button"
-				onClick={handleCopy}
+				onClick={async () => setCopied(await copyText(code))}
 				title="点击复制优惠码"
-				className="inline-flex items-center gap-1.5 rounded-md border border-amber-500/25 bg-amber-500/10 px-2 py-0.5 transition-colors hover:border-amber-500/45 hover:bg-amber-500/15"
+				className="inline-flex max-w-full items-center gap-1.5 rounded-md border border-amber-500/25 bg-amber-500/10 px-2 py-0.5 transition-colors hover:border-amber-500/45 hover:bg-amber-500/15"
 			>
-				<code className="max-w-full select-all break-all font-mono text-[11px] text-amber-600 dark:text-amber-400">{code}</code>
+				<code className="min-w-0 select-all break-all font-mono text-[11px] text-amber-600 dark:text-amber-400">{code}</code>
 				{copied
 					? <Check className="h-3 w-3 shrink-0 text-bear" />
 					: <Copy className="h-3 w-3 shrink-0 text-amber-600/70 dark:text-amber-400/70" />}
 			</button>
-			<span className="text-[11px] text-muted">{copied ? '已复制' : '使用条件以服务商页面为准'}</span>
+			<span aria-live="polite" className="text-[11px] text-muted">
+				{copied === null ? '使用条件以服务商页面为准' : copied ? '已复制' : '复制失败，请手动复制'}
+		</span>
 		</span>
 	)
 }
@@ -223,7 +244,7 @@ const PRESETS: AiPreset[] = [
 		protocol: 'chat_completions',
 		website: 'https://modelgo.ai/?utm_source=tick-stock-panel&utm_medium=sponsorship&utm_content=app&campaign_id=tick-stock-panel&ad_group_id=app',
 		websiteLabel: '前往 ModelGo 注册',
-		sponsor: true,
+		sponsorBadge: '优惠',
 		description: (
 			<>
 				本项目赞助商 · 一个 ModelGo API Key 可调用 Claude、GPT、Gemini、DeepSeek 等模型，支持逐笔查账、预算和消费上限管理。
@@ -235,14 +256,27 @@ const PRESETS: AiPreset[] = [
 		icon: Layers,
 	},
 	{
+		label: 'RunningHub',
+		logo: runningHubLogo,
+		url: 'https://llm.runninghub.ai/v1',
+		model: 'openai/gpt-6-astra-saver',
+		website: RUNNINGHUB_MODELS_URL,
+		websiteLabel: '查看模型价格与折扣',
+		sponsorBadge: '优惠',
+		modelCatalog: 'runninghub',
+		hostHints: ['runninghub'],
+		description: <RunningHubIntro />,
+		icon: Sparkles,
+	},
+	{
 		label: 'Modelflare',
 		logo: modelflareLogo,
 		url: 'https://modelflare.dev/v1',
 		model: 'gpt-5.6-sol',
 		protocol: 'chat_completions',
-		website: 'https://modelflare.dev/sign-up?partner=CFYSN0AM2APC',
+		website: MODELFLARE_PROMO_URL,
 		websiteLabel: 'modelflare.dev · 赞助',
-		sponsor: true,
+		sponsorBadge: '优惠',
 		description: (
 			<>
 				本项目赞助商 · OpenAI 兼容接口，支持 GPT、Claude、Gemini、Grok 等模型。请在支持目标模型的分组下创建 API Key。
@@ -255,19 +289,6 @@ const PRESETS: AiPreset[] = [
 		icon: Layers,
 	},
 	{
-		label: 'RunningHub',
-		logo: runningHubLogo,
-		url: 'https://llm.runninghub.ai/v1',
-		model: 'openai/gpt-6-astra-saver',
-		website: 'https://www.runninghub.ai/zh-cn/call-api/llm/models?source=github&inviteCode=edt5wh7c',
-		websiteLabel: 'www.runninghub.ai · 赞助',
-		sponsor: true,
-		modelCatalog: 'runninghub',
-		hostHints: ['runninghub'],
-		icon: Sparkles,
-		description: '赞助商的模型中转服务。点击获取模型列表后才查询服务商目录，模型权限、折扣与实际费用以服务商结算为准。'
-	},
-	{
 		label: 'x6.ai',
 		logo: x6Logo,
 		url: 'https://api.x6.ai/v1',
@@ -275,7 +296,7 @@ const PRESETS: AiPreset[] = [
 		protocol: 'chat_completions',
 		website: 'https://console.x6.ai/register?code=tuSkEebA',
 		websiteLabel: '推广链接 · 查看注册优惠及条件',
-		sponsor: true,
+		sponsorBadge: '优惠',
 		hostHints: ['x6.ai'],
 		description: '合作伙伴 · 一个 API Key 通过 OpenAI 兼容接口接入 Claude、GPT、Gemini、Grok 等模型。请填写 x6.ai API Key，并按 Key 的可用范围选择模型。',
 		icon: Zap
@@ -320,10 +341,11 @@ const PRESETS: AiPreset[] = [
 		url: 'https://amr-link.open-design.ai/v1',
 		model: 'deepseek-v4.1-flash',
 		protocol: 'chat_completions',
-		website: 'https://go.open-design.ai/',
-		websiteLabel: 'go.open-design.ai',
+		website: 'https://go.open-design.ai/?utm_source=affiliate&utm_medium=creator&utm_campaign=affiliate_evergreen&utm_content=aff_034&ref=61341905f15d4d15b32e225810ddfc7a',
+		websiteLabel: '前往 OpenDesign Go 注册',
+		sponsorBadge: '合作伙伴',
 		hostHints: ['open-design'],
-		description: 'OpenDesign Go OpenAI 兼容接口，支持 DeepSeek 等主流语言模型，接口地址已预设。',
+		description: 'OpenDesign Go 支持 DeepSeek 等模型，兼容 OpenAI Chat Completions。填写工作区 API Key 即可测试连接。',
 		icon: Layers
 	},
 	{
@@ -1154,8 +1176,8 @@ export function SettingsAIPanel({ highlight }: { highlight?: string } = {}) {
 													:
 													<SelectedPresetIcon aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-muted" />}
 												<span className="min-w-0 flex-1 truncate">{selectedPreset.label}</span>
-												{selectedPreset.sponsor &&
-													<span className="shrink-0 rounded-full bg-amber-400/15 px-1.5 py-px text-[9px] font-semibold leading-none text-amber-600 dark:text-amber-400">优惠</span>}
+												{selectedPreset.sponsorBadge &&
+													<span className="shrink-0 rounded-full bg-amber-400/15 px-1.5 py-px text-[9px] font-semibold leading-none text-amber-600 dark:text-amber-400">{selectedPreset.sponsorBadge}</span>}
 												<ChevronDown className={`h-3.5 w-3.5 shrink-0 text-muted transition-transform ${providerOpen ? 'rotate-180' : ''}`} />
 											</button>
 											{providerOpen && (
@@ -1177,8 +1199,8 @@ export function SettingsAIPanel({ highlight }: { highlight?: string } = {}) {
 																	<Icon aria-hidden="true" className={`h-3.5 w-3.5 shrink-0 ${active ? 'text-accent' : 'text-muted'}`} />}
 																<span className="min-w-0 flex-1 truncate text-xs font-medium">{p.label}</span>
 																<span className="shrink-0 font-mono text-[10px] text-muted/70">{presetMeta(p)}</span>
-																{p.sponsor &&
-																	<span className="shrink-0 rounded-full bg-amber-400/15 px-1.5 py-px text-[9px] font-semibold leading-none text-amber-600 dark:text-amber-400">优惠</span>}
+																{p.sponsorBadge &&
+																	<span className="shrink-0 rounded-full bg-amber-400/15 px-1.5 py-px text-[9px] font-semibold leading-none text-amber-600 dark:text-amber-400">{p.sponsorBadge}</span>}
 																{active && <Check className="h-3 w-3 shrink-0" />}
 															</button>
 														)
@@ -1192,7 +1214,7 @@ export function SettingsAIPanel({ highlight }: { highlight?: string } = {}) {
 											<p className="text-[11px] leading-relaxed text-secondary">{selectedPreset.description}</p>
 											{selectedPreset.website && (
 												<a href={selectedPreset.website} target="_blank" rel="noreferrer"
-													className={`mt-1.5 inline-flex items-center gap-1 text-[11px] transition-colors ${selectedPreset.sponsor ? 'font-medium text-orange-500 hover:text-orange-600 dark:text-orange-400 dark:hover:text-orange-300' : 'text-muted hover:text-accent'}`}>
+													className={`mt-1.5 inline-flex items-center gap-1 text-[11px] transition-colors ${selectedPreset.sponsorBadge ? 'font-medium text-orange-500 hover:text-orange-600 dark:text-orange-400 dark:hover:text-orange-300' : 'text-muted hover:text-accent'}`}>
 													{selectedPreset.websiteLabel}
 													<ExternalLink className="h-3 w-3" />
 												</a>
@@ -1317,7 +1339,7 @@ export function SettingsAIPanel({ highlight }: { highlight?: string } = {}) {
 																							</span>
 																						) : discounted && (
 																							<span className="rounded-full bg-amber-400/15 px-1.5 py-px text-[10px] font-medium text-amber-600 dark:text-amber-400">
-																								{fmtDiscount(m.discount_rate!)}
+																			{fmtFold(m.discount_rate!)}
 																							</span>
 																						)}
 																					</span>

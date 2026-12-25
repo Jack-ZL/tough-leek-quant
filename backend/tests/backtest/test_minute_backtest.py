@@ -541,7 +541,8 @@ def dynamic_minute(tmp_path, monkeypatch):
 
     monkeypatch.setattr(dynamic_daily, "open_dynamic_replay", open_replay)
     return service, _config(entry, days[-1], price_basis="dynamic", commission_pct=0,
-                            stamp_tax_pct=0, slippage_bps=0, fees_pct=0), frames
+                            stamp_tax_pct=0, slippage_bps=0, fees_pct=0,
+                            transfer_fee_pct=0), frames
 
 
 @pytest.mark.parametrize("mode", ["position", "full"])

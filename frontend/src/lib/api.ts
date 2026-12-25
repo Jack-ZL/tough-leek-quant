@@ -2823,7 +2823,13 @@ export interface BacktestResult {
 }
 
 // ===== Factor Backtest =====
-export interface FactorColumn {
+export interface FactorDataStatus {
+	/** 本地数据源可用性，独立于生命周期。旧版本可能没有该字段。 */
+	data_ready?: boolean | null
+	data_hint?: string | null
+}
+
+export interface FactorColumn extends FactorDataStatus {
 	id: string
 	label: string
 	group: string
@@ -2838,7 +2844,7 @@ export type FactorStability = 'stable' | 'experimental' | 'deprecated'
 /** ml 档只经模型工场发布端点创建, 编辑器/校验不支持 (库列表只读展示) */
 export type FactorLang = 'dsl' | 'python' | 'tdx' | 'ml'
 
-export interface FactorLibraryItem {
+export interface FactorLibraryItem extends FactorDataStatus {
 	id: string
 	label: string
 	group: string
@@ -3887,7 +3893,7 @@ export interface BacktestEvidence {
 		examples: { symbol: string; side: string; signal_date: string; fill_date: string }[]
 	}
 	limitations: string[]
-	result_summary?: Record<string, number | null>
+	result_summary?: Record<string, number | string | null>
 	performance?: {
 		phase_ms: Record<string, number>
 		lookahead_check_ms: number
@@ -3907,7 +3913,14 @@ export interface EtfOpenPosition extends Pick<StrategyBacktestTrade, 'symbol' | 
 export interface StrategyBacktestResult {
 	run_id: string
 	config: Record<string, any>
-	stats: Record<string, any> & { etf_open_positions?: EtfOpenPosition[] }
+	stats: Record<string, any> & {
+		etf_open_positions?: EtfOpenPosition[]
+		benchmark_symbol?: string
+		benchmark_return?: number | null
+		excess_return?: number | null
+		/** 上证指数日收益回归截距 × 252，无风险利率为 0。 */
+		alpha?: number | null
+	}
 	equity_curve: { date: string; value: number; cash?: number; receivable?: number; positions?: number; exposure?: number }[]
 	drawdown_curve: { date: string; value: number }[]
 	benchmark_curve?: { date: string; value: number; close?: number; name?: string; symbol?: string }[]
@@ -5346,6 +5359,36 @@ export const api = {
 			body: JSON.stringify({ report_id: reportId, relpath }),
 		}),
 	upgradeGuardDismiss: () => request<{ ok: boolean }>('/api/upgrade-guard/dismiss-report', { method: 'POST' }),
+
+	// 数据存储目录管理
+	dataDirStatus: () => request<DataDirStatus>('/api/settings/data-dir'),
+	dataDirPreflight: (payload: {
+		target_dir: string
+		mode: DataDirChangeMode
+		auto_append_subdir?: boolean
+	}) =>
+		request<DataDirPreflightResult>('/api/settings/data-dir/preflight', {
+			method: 'POST',
+			body: JSON.stringify(payload),
+			timeoutMs: 60_000,
+		}),
+	dataDirApply: (payload: {
+		target_dir: string
+		mode: DataDirChangeMode
+		auto_append_subdir?: boolean
+		confirmed_warnings?: string[]
+	}) =>
+		request<DataDirApplyResult>('/api/settings/data-dir/apply', {
+			method: 'POST',
+			body: JSON.stringify(payload),
+		}),
+	dataDirCleanupPrevious: (action: 'delete' | 'dismiss', ticket: string) =>
+		request<DataDirCleanupResult>('/api/settings/data-dir/cleanup-previous', {
+			method: 'POST',
+			body: JSON.stringify({ action, ticket }),
+			// 大目录清理需对旧备份逐文件校验并删除，耗时可能超过默认 30s，避免前端提前中止而后端仍在执行。
+			timeoutMs: action === 'delete' ? null : 30_000,
+		}),
 
 	/** 按需读取服务商允许展示的模型目录 */
 	sponsorModels: () =>
@@ -6816,6 +6859,8 @@ export const api = {
 
 	factorColumns: () =>
 		request<{ columns: FactorColumn[] }>('/api/backtest/factor/columns'),
+	factorColumnsFor: (assetType: 'stock' | 'etf') =>
+		request<{ columns: FactorColumn[] }>(`/api/backtest/factor/columns?asset_type=${assetType}`),
 
 	factorLibrary: (assetType?: 'stock' | 'etf') =>
 		request<{ factors: FactorLibraryItem[] }>(
@@ -7210,15 +7255,16 @@ export const api = {
 	dataIntegrity: () => request<{
 		report: IntegrityReport | null
 		blocking_assets?: IntegrityAsset[]
+		pending_issues?: IntegrityReport['issues']
 		data_revisions?: DailyDataRevisions
 	}>('/api/data/integrity'),
 	scanDataIntegrity: (lookbackDays: number, assetTypes: IntegrityAsset[]) =>
 		request<{ job_id: string }>('/api/data/integrity/scan', {
 			method: 'POST', body: JSON.stringify({ lookback_days: lookbackDays, asset_types: assetTypes }),
 		}),
-	repairDataIntegrity: (reportId: string) =>
+	repairDataIntegrity: (reportId: string, includeHistory = false) =>
 		request<{ job_id: string }>('/api/data/integrity/repair', {
-			method: 'POST', body: JSON.stringify({ report_id: reportId }),
+			method: 'POST', body: JSON.stringify({ report_id: reportId, include_history: includeHistory }),
 		}),
 	dataClear: () => request<{ deleted_files: number }>('/api/data/clear', { method: 'POST' }),
 	refreshCache: () => request<{ ok: boolean }>('/api/data/refresh-cache', { method: 'POST' }),
@@ -9261,4 +9307,81 @@ export interface AnalysisMenu {
 	created_at?: string | null
 	updated_at?: string | null
 	builtin?: boolean
+}
+
+export type DataDirChangeMode = 'migrate' | 'rebind'
+
+export interface DataDirIssue {
+	code: string
+	message: string
+}
+
+export interface DataDirStatus {
+	data_dir: string
+	deployment_mode: 'desktop' | 'source' | 'docker'
+	source: 'env' | 'dotenv' | 'desktop_config' | 'default'
+	pinned: boolean
+	env_overridden: boolean
+	can_modify_in_ui: boolean
+	can_auto_migrate: boolean
+	default_data_dir: string
+	env_file?: string | null
+	bootstrap_config_path?: string | null
+	previous_data_dir?: string | null
+	previous_cleanup_pending: boolean
+	cleanup_ticket?: string | null
+	previous_dir_stats?: { bytes: number; files: number } | null
+	pending_migration?: {
+		id: string
+		mode: DataDirChangeMode
+		source: string
+		target: string
+		created_at: string
+		state: string
+	} | null
+	source_stats: { bytes: number; files: number }
+	disk_stats: { free_bytes: number | null; total_bytes: number | null }
+}
+
+export interface DataDirPreflightResult {
+	ok: boolean
+	mode: DataDirChangeMode
+	source_dir?: string
+	requested_target: string
+	resolved_target: string
+	auto_appended_subdir: boolean
+	errors: DataDirIssue[]
+	warnings: DataDirIssue[]
+	source_stats?: { bytes: number; files: number }
+	target_info?: {
+		exists: boolean
+		is_empty: boolean
+		has_tsp_signature: boolean
+		matched_entries: string[]
+		entry_count: number
+	}
+	disk_stats?: {
+		target_free_bytes: number | null
+		target_total_bytes: number | null
+		required_bytes: number | null
+		same_device: boolean | null
+	}
+	active_tasks: { kind: string; label: string; detail: string }[]
+}
+
+export interface DataDirApplyResult {
+	ok: boolean
+	action: 'migrate' | 'rebind' | 'dotenv_updated'
+	migration_id?: string
+	target: string
+	restarting: boolean
+	message: string
+}
+
+export interface DataDirCleanupResult {
+	ok: boolean
+	action: 'deleted' | 'dismissed' | 'partial' | 'noop' | 'already_missing'
+	previous_data_dir?: string | null
+	remaining_errors?: string[]
+	message?: string
 }

@@ -56,6 +56,14 @@ ETF 分钟限价回测可在 `entry_fills`、`exit_fills` 逐笔核对时间、�
 - numpy 后端的 `np.diff(arr, n)` 第二参数是**差分阶数**不是时间偏移，门控不会把它当偏移误判。
 - 回归锁：`tests/test_strategy_lookahead.py`（门控行为）、`tests/backtest/test_evidence.py`（运行时核查行为）、`tests/test_strategy_safety_validation.py`（危险模块与黑名单白名单的不变量锁）。
 
+## 同期基准与年化 Alpha
+
+TSP 读取净值区间内已收盘的上证指数日线，交给 [Tivelo Backtest](https://github.com/Tivelo/tivelo-backtest/blob/v0.1.0a9/README.md#候选排序与同期基准) 计算。正式策略回测的 `stats` 和证据报告的 `result_summary` 都提供基准指标。旧报告中未保存的指标显示为缺失，重新回测后可获取。收益以小数表示，`0.04` 表示 4%。回测页面、CSV 和助手工具使用相同口径。
+
+- `benchmark_symbol` 为上证指数 `000001.SH`。`benchmark_return` 按策略实际净值首尾交易日的指数收盘价计算。任一端缺失或不足两个交易日时，基准和超额收益均为 `null`。
+- `excess_return` 等于策略总收益减去同期基准收益。回测结果保留兼容字段 `stats.excess`。
+- `alpha` 为年化 Alpha。将策略日收益对指数日收益做含截距的一元线性回归，截距乘以 252，无风险利率取 0。两条曲线的交易日不一致、有效日收益不足两组或基准日收益没有波动时返回 `null`。短期样本的年化值可能波动较大。
+
 ## 版本追溯
 
 报告分别记录：

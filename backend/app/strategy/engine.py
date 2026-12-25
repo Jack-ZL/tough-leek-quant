@@ -21,9 +21,11 @@ from typing import Any, Literal
 
 import numpy as np
 import polars as pl
+from tivelo_backtest.research.panel_selection import sort_strategy_rows
 
 from app.config import settings
 from app.strategy.scoring import (
+    MA_BIAS_FACTORS,
     SCORING_DIRECTION_LOW,
     effective_scoring,
     effective_scoring_directions,
@@ -323,7 +325,7 @@ class StrategyEngine:
             if not d.exists():
                 continue
             for f in sorted(d.glob("*.py")):
-                if f.name.startswith("_"):
+                if f.name.startswith(("_", ".")):
                     continue
                 try:
                     s = self._load_file(f)
@@ -1050,6 +1052,7 @@ class StrategyEngine:
             context.current,
             context.history,
             scoring,
+            extra=MA_BIAS_FACTORS.intersection(s.required_features | {str(s.meta.get("order_by"))}),
         )
 
         signal_df = current if current is not None else history
@@ -1157,8 +1160,7 @@ class StrategyEngine:
 
         # Stage 2: 策略过滤
         if s.filter_fn:
-            expr = s.filter_fn(df, params)
-            df = df.filter(expr)
+            df = self._apply_daily_filter(df, s.filter_fn, params)
 
         # Stage 2.5: 叠加条件 (每策略 overlay 硬过滤) — 策略过滤之后、评分之前:
         # 评分 min-max 归一化与 limit 截断都在过滤后的候选上进行; exit_signal_hits
@@ -1243,12 +1245,8 @@ class StrategyEngine:
             )
             if limit is not None:
                 df = df.filter(pl.int_range(pl.len()).over(group) < limit)
-        elif "score" in df.columns:
-            df = df.sort("score", descending=order_desc, nulls_last=True)
-        elif s.meta.get("order_by") and s.meta["order_by"] != "score":
-            ob = s.meta["order_by"]
-            if ob in df.columns:
-                df = df.sort(ob, descending=order_desc, nulls_last=True)
+        else:
+            df = sort_strategy_rows(df, s.meta.get("order_by"), order_desc)
         if limit is not None and not minute_etf:
             df = df.head(limit)
 
@@ -1918,6 +1916,17 @@ class StrategyEngine:
         return None
 
     @staticmethod
+    def _apply_daily_filter(
+        df: pl.DataFrame, filter_fn: Callable[[pl.DataFrame, dict], pl.Expr], params: dict,
+    ) -> pl.DataFrame:
+        expr = filter_fn(df, params)
+        if isinstance(expr, pl.Expr):
+            missing = {name for name in expr.meta.root_names() if name in MA_BIAS_FACTORS and name not in df}
+            if missing:
+                return materialize_scoring_columns(df, missing).filter(expr).drop(missing)
+        return df.filter(expr)
+
+    @staticmethod
     def _apply_basic_filter(df: pl.DataFrame, bf: dict) -> pl.DataFrame:
         """Stage 1: 基础参数过滤"""
         expr = StrategyEngine._basic_filter_expr(df, bf)
@@ -2038,8 +2047,11 @@ class StrategyEngine:
         current: pl.DataFrame | None,
         history: pl.DataFrame | None,
         scoring: Mapping[str, Any],
+        *,
+        extra: frozenset[str] = frozenset(),
     ) -> tuple[pl.DataFrame | None, pl.DataFrame | None]:
         names = [str(name) for name, weight in scoring.items() if weight]
+        names.extend(sorted(extra.difference(names)))
         if not names:
             return current, history
         if history is None or history.is_empty():

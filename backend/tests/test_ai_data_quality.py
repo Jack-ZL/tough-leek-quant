@@ -170,9 +170,25 @@ def test_minute_snapshot_stale_ignored(tmp_path, monkeypatch):
 # ===== 全市场体检报告 =====
 
 def _write_integrity(tmp_path: Path, report: dict):
+    # main 强化了 latest_report 的 schema 校验 (残缺报告不能当修补凭证),
+    # 这里把最小化 payload 补齐成合法报告, 保留各测试只关心字段的写法。
+    checked = report.get("checked_at") or adq.cn_now().isoformat()
+    end = checked[:10]
+    issues = [
+        {"asset_type": "stock", "kind": "missing", "symbols": [],
+         "repairable": True, "date": end, **row}
+        for row in report.get("issues", [])
+    ]
+    full = {
+        "version": 1, "id": "test-report", "checked_at": checked,
+        "end_date": end, "lookback_days": 30, "asset_types": ["stock"],
+        "no_data_assets": [], "status": "issues",
+        **report, "issues": issues,
+        "repairable_count": sum(r["repairable"] for r in issues),
+    }
     p = tmp_path / "user_data" / "integrity_report.json"
     p.parent.mkdir(parents=True, exist_ok=True)
-    p.write_text(json.dumps(report, ensure_ascii=False), encoding="utf-8")
+    p.write_text(json.dumps(full, ensure_ascii=False), encoding="utf-8")
 
 
 def test_market_report_flagged_and_global(tmp_path):

@@ -119,6 +119,17 @@ def attach_rotating_log(filename: str, *, max_mb: int, backup_count: int) -> Non
         logger.warning("文件日志初始化失败, 仅输出到终端: %s", e)
 
 
+def detach_rotating_logs() -> None:
+    """移除并关闭 root logger 上所有轮转文件 handler（迁移/退出前释放文件句柄）。"""
+    root = logging.getLogger()
+    for handler in list(root.handlers):
+        if isinstance(handler, StallSafeRotatingFileHandler):
+            root.removeHandler(handler)
+            with contextlib.suppress(Exception):
+                handler.flush()
+                handler.close()
+
+
 # ===== 日志敏感值脱敏 (P0-4「通知别烦人、别泄密」) =====
 # 为什么挂 handler 而不是 logger: logging 的 logger 级 filter 只作用于
 # 「直接对该 logger 调用」产生的记录; 子 logger 的记录是 propagate 到

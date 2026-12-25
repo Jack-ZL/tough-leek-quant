@@ -41,8 +41,8 @@ def _rows(*symbols: str) -> list[dict]:
 def test_missing_exchange_rows_carried_over(tmp_path, monkeypatch) -> None:
     """SH 同步失败 (结果只有 SZ) → 旧 SH 行保留, 搜沪市股票不再落空。"""
     _write_existing(tmp_path)
-    monkeypatch.setattr(isync, "_fetch_instruments_via_provider",
-                        lambda: _rows("000001.SZ", "000002.SZ"))
+    monkeypatch.setattr(isync, "_fetch_complete_snapshot",
+                        lambda path: _rows("000001.SZ", "000002.SZ"))
 
     isync.sync_instruments(tmp_path)
 
@@ -56,8 +56,8 @@ def test_missing_exchange_rows_carried_over(tmp_path, monkeypatch) -> None:
 def test_all_exchanges_present_no_carryover(tmp_path, monkeypatch) -> None:
     """各交易所都同步成功 → 全量覆盖, 旧行不残留 (退市/改名照常生效)。"""
     _write_existing(tmp_path)
-    monkeypatch.setattr(isync, "_fetch_instruments_via_provider",
-                        lambda: _rows("600000.SH", "000001.SZ"))
+    monkeypatch.setattr(isync, "_fetch_complete_snapshot",
+                        lambda path: _rows("600000.SH", "000001.SZ"))
 
     isync.sync_instruments(tmp_path)
 
@@ -69,7 +69,7 @@ def test_carryover_new_row_wins_on_same_symbol(tmp_path, monkeypatch) -> None:
     """保留行与本次结果同 symbol 冲突时以本次新行为准 (兜底, 交易所互斥下不会发生)。"""
     _write_existing(tmp_path)
     rows = _rows("000001.SZ")
-    monkeypatch.setattr(isync, "_fetch_instruments_via_provider", lambda: rows)
+    monkeypatch.setattr(isync, "_fetch_complete_snapshot", lambda path: rows)
     # 手工把历史表里塞一个 BJ 的同 symbol 旧行制造冲突
     out = tmp_path / "instruments" / "instruments.parquet"
     old = pl.read_parquet(out)
@@ -90,8 +90,8 @@ def test_carryover_new_row_wins_on_same_symbol(tmp_path, monkeypatch) -> None:
 
 def test_no_existing_table_no_carryover(tmp_path, monkeypatch) -> None:
     """首次同步无历史维表: 不报错, 直接写本次结果。"""
-    monkeypatch.setattr(isync, "_fetch_instruments_via_provider",
-                        lambda: _rows("000001.SZ"))
+    monkeypatch.setattr(isync, "_fetch_complete_snapshot",
+                        lambda path: _rows("000001.SZ"))
 
     assert isync.sync_instruments(tmp_path) == 1
 

@@ -270,7 +270,7 @@ def test_paper_valuation_uses_latest_close_consistent_with_nav(tmp_path: Path):
 
     paper.create_account(
         tmp_path, initial_cash=100_000.0, account_id="acc1", name="测试账户",
-        commission_pct=0.0, stamp_tax_pct=0.0, slippage_bps=0.0,
+        commission_pct=0.0, stamp_tax_pct=0.0, slippage_bps=0.0, transfer_fee_pct=0.0,
     )
     order, err = paper.create_order(
         tmp_path, "600519.SH", "buy", account_id="acc1", qty=500, order_type="close", ref_price=100.0,
