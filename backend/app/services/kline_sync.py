@@ -249,29 +249,17 @@ def sync_daily_batch(
         sleep_between_batches(i, rpm)
         try:
             if start_time and end_time:
-                raw = _sdk_call_with_deadline(
-                    lambda: tf.klines.batch(
-                        chunk,
-                        period="1d",
-                        adjust="none",
-                        start_time=_datetime_to_ms(start_time),
-                        end_time=_datetime_to_ms(end_time),
-                        count=10000,
-                        as_dataframe=False,
-                        show_progress=False,
-                    )
-                )
+                raw = _sdk_call_with_deadline(lambda chunk=chunk: tf.klines.batch(
+                    chunk, period="1d", adjust="none",
+                    start_time=_datetime_to_ms(start_time),
+                    end_time=_datetime_to_ms(end_time),
+                    count=10000,
+                    as_dataframe=False, show_progress=False,
+                ))
             else:
-                raw = _sdk_call_with_deadline(
-                    lambda: tf.klines.batch(
-                        chunk,
-                        period="1d",
-                        count=count or 250,
-                        adjust="none",
-                        as_dataframe=False,
-                        show_progress=False,
-                    )
-                )
+                raw = _sdk_call_with_deadline(lambda chunk=chunk: tf.klines.batch(
+                    chunk, period="1d", count=count or 250, adjust="none",
+                    as_dataframe=False, show_progress=False))
         except SDKCallTimeoutError as e:
             logger.warning(
                 "batch fetch timed out for %d symbols (chunk %d/%d): %s",

@@ -203,6 +203,8 @@ def _sealed_df(sealed: dict[str, int | None]) -> pl.DataFrame:
         "close": [10.0] * len(syms),
         "change_pct": [0.1] * len(syms),
         "_sealed_vol": list(sealed.values()),
+        # 生产注入 (quote_service._inject_sealed_vol) 恒带方向列; 评估入口缺列即降级
+        "_sealed_direction": ["up"] * len(syms),
     }, schema_overrides={"_sealed_vol": pl.Int64})
 
 

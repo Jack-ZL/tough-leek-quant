@@ -33,8 +33,9 @@ from app.tickflow.capabilities import Cap, CapabilityLimits, CapabilitySet
 # ---------------------------------------------------------------------------
 
 def _fake_plugin_provider(datasets: list[str]) -> SimpleNamespace:
-    """模拟内置插件 provider: 只需 config.datasets (loader 判定用)。"""
-    return SimpleNamespace(config=SimpleNamespace(datasets=dict.fromkeys(datasets)))
+    """模拟内置插件 provider: config.datasets (loader 判定用) + builtin 标记
+    (list_sources 据此过滤内置插件, 与真实加载路径一致)。"""
+    return SimpleNamespace(config=SimpleNamespace(datasets=dict.fromkeys(datasets)), builtin=True)
 
 
 def _install_plugins(monkeypatch, plugins: dict[str, dict]) -> None:
@@ -46,8 +47,14 @@ def _install_plugins(monkeypatch, plugins: dict[str, dict]) -> None:
         name: _fake_plugin_provider(cfg.get("datasets", []))
         for name, cfg in plugins.items()
     }
+    # list_plugins() 直接返回 _PLUGIN_STATUS 行, 能力门禁 (_declared_sources)
+    # 需要 name/datasets/available/status 完整契约字段。
     status = {
         name: {
+            "name": name,
+            "datasets": list(cfg.get("datasets", [])),
+            "available": True,
+            "status": "ok",
             "api_key_env": cfg.get("api_key_env", ""),
             "billing": cfg.get("billing", "free"),
         }
