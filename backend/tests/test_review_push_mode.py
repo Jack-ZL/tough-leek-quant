@@ -95,6 +95,8 @@ def _patch_scheduled_review(monkeypatch, pushed: list, archived: list):
         return "正文", {"as_of": "2026-07-18", "emotion_label": "中性"}
 
     monkeypatch.setattr("app.secrets_store.get_ai_key", lambda: "sk-test")
+    # 节假日门控默认放行: 避免测试触真实交易日探针 (网络); 休市/未知语义另有专测
+    monkeypatch.setattr("app.services.trading_day.is_trading_day", lambda *a, **k: True)
     monkeypatch.setattr(daily_pipeline, "_stream_review_with_retry", _fake_stream)
     monkeypatch.setattr(
         "app.services.market_recap_reports.save_report",
@@ -135,6 +137,41 @@ def test_scheduled_review_auto_pushes(monkeypatch):
     # auto 模式: 归档并外发
     assert len(archived) == 1
     assert pushed == [{"as_of": "2026-07-18", "emotion_label": "中性"}]
+
+
+# ── 节假日门控 ────────────────────────────────────────────────────────
+# cron mon-fri 只排周末; 法定节假日由交易日探针在 job 内拦截。
+
+def test_scheduled_review_skipped_on_holiday(monkeypatch):
+    """探针确定休市 (如元旦): 不生成/不归档/不推送。"""
+    from app.jobs import daily_pipeline
+
+    pushed: list = []
+    archived: list = []
+    _patch_scheduled_review(monkeypatch, pushed, archived)
+    preferences.set_review_push_mode("auto")
+    monkeypatch.setattr("app.services.trading_day.is_trading_day", lambda *a, **k: False)
+
+    async def _no_stream(*a, **k):
+        raise AssertionError("休市日不应生成复盘")
+
+    monkeypatch.setattr(daily_pipeline, "_stream_review_with_retry", _no_stream)
+    asyncio.run(daily_pipeline._run_scheduled_review(None))
+    assert archived == [] and pushed == []
+
+
+def test_scheduled_review_unknown_trading_day_still_runs(monkeypatch):
+    """探针未知 (None): 维持周几近似照常运行 (fail-open, 与行情轮询门控同契约)。"""
+    from app.jobs import daily_pipeline
+
+    pushed: list = []
+    archived: list = []
+    _patch_scheduled_review(monkeypatch, pushed, archived)
+    preferences.set_review_push_mode("auto")
+    monkeypatch.setattr("app.services.trading_day.is_trading_day", lambda *a, **k: None)
+
+    asyncio.run(daily_pipeline._run_scheduled_review(None))
+    assert len(archived) == 1 and len(pushed) == 1
 
 
 # ── 数据新鲜度门控 ────────────────────────────────────────────────────

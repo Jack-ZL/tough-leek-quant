@@ -1416,11 +1416,19 @@ async def _run_scheduled_review(repo) -> None:
     LLM 偶发断流(peer closed connection)时自动重试最多 2 次。
     任何异常都吞掉只记日志, 绝不影响调度器主循环。
     """
+    import asyncio
     import json
 
     try:
         from app import secrets_store as ss
-        from app.services import market_recap_reports
+        from app.services import market_recap_reports, trading_day
+
+        # 节假日门控: cron mon-fri 只排周末, 法定节假日 (元旦/春节等) 仍会触发。
+        # 探针确定休市 → 整体跳过 (不生成/不归档/不推送); 未知 (None) 维持周几
+        # 近似照常运行 —— 与行情轮询门控同契约 (fail-open, 探针纯读带 TTL 缓存)。
+        if await asyncio.to_thread(trading_day.is_trading_day, cn_now()) is False:
+            logger.info("scheduled review skipped: non-trading day")
+            return
 
         # AI Key 未配置时跳过(避免每日报错刷日志)
         if not ss.get_ai_key():
