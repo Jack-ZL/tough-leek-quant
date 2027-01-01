@@ -203,6 +203,11 @@ describe('切到港股: 指数条整体换源', () => {
 
   it('🔴 导航条目**不按市场过滤** (收窄方案的显式契约: 8 个核心页仍全部可达)', async () => {
     await mount()
+    // 上游 v0.5.5 默认把核心页收进折叠分类 (NavFolder 收起时不渲染子项);
+    // 先展开全部折叠分类, 再断言「不按市场过滤」的可达性契约。
+    for (const folder of [...host.querySelectorAll<HTMLButtonElement>('nav button[aria-expanded="false"]')]) {
+      await act(async () => folder.click())
+    }
     const before = ['/watchlist', '/screener', '/factors', '/backtest', '/regime', '/indices', '/data']
       .map(p => host.querySelector(`a[href="${p}"]`))
     expect(before.every(Boolean)).toBe(true)

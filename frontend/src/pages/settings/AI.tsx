@@ -4,7 +4,7 @@ import {
 	Save, Loader2, Check, Wifi, Eye, EyeOff, AlertCircle, SlidersHorizontal,
 	Shuffle, ExternalLink, Trash2, FileCog, RefreshCw,
 	Terminal, ChevronDown, Sparkles, Waves, Cloud, Gem, Layers,
-	Plus, CheckCircle2, Zap, X, Copy,
+	Plus, CheckCircle2, Zap, X,
 } from 'lucide-react'
 import { useSettings, usePreferences } from '@/lib/useSharedQueries'
 import {
@@ -19,16 +19,14 @@ import { QK } from '@/lib/queryKeys'
 import codexLogo from './ai-logos/codex.svg'
 import deepseekLogo from './ai-logos/deepseek.svg'
 import glmLogo from './ai-logos/glm.png'
-import modelflareLogo from './ai-logos/modelflare.png'
 import modelgoLogo from './ai-logos/modelgo.svg'
 import openDesignLogo from './ai-logos/opendesign.svg'
 import qwenLogo from './ai-logos/qwen.svg'
 import runningHubLogo from './ai-logos/runninghub.png'
-import x6Logo from './ai-logos/x6.png'
 import { AnchorWrap } from '@/lib/useCardFlash'
 import { copyText } from '@/lib/clipboard'
 import {
-	bandDiscountLabel, fmtFold, loadSponsorModelItems, MODELFLARE_PROMO_URL,
+	bandDiscountLabel, fmtFold, loadSponsorModelItems, OPENDESIGN_GO_PROMO, OPENDESIGN_GO_URL,
 	RUNNINGHUB_MEDIA_URL, RUNNINGHUB_MODELS_URL, RUNNINGHUB_PROMO, useDeepSeekFlashOffer,
 } from '@/lib/sponsor-discount'
 
@@ -143,7 +141,7 @@ type AiPreset = {
 	websiteLabel: string
 	description: ReactNode
 	custom?: boolean
-	sponsorBadge?: '优惠' | '合作伙伴'
+	sponsorBadge?: '优惠' | '套餐'
 	modelCatalog?: 'runninghub'
 	/** 除 url 精确匹配外的域名特征 (官方备用域/专线入口, 如千问 token-plan 端点) */
 	hostHints?: string[]
@@ -187,33 +185,36 @@ function RunningHubIntro() {
 	)
 		}
 
-function ModelflareCoupon({ code }: { code: string }) {
-	const [copied, setCopied] = useState<boolean | null>(null)
-	useEffect(() => {
-		if (copied === null) return
-		const timer = window.setTimeout(() => setCopied(null), 1800)
-		return () => window.clearTimeout(timer)
-	}, [copied])
-
-	return (
-		<span className="mt-2 inline-flex max-w-full flex-wrap items-center gap-x-2 gap-y-1">
-			<span className="font-medium text-foreground/80">优惠码</span>
-			<button
-				type="button"
-				onClick={async () => setCopied(await copyText(code))}
-				title="点击复制优惠码"
-				className="inline-flex max-w-full items-center gap-1.5 rounded-md border border-amber-500/25 bg-amber-500/10 px-2 py-0.5 transition-colors hover:border-amber-500/45 hover:bg-amber-500/15"
-			>
-				<code className="min-w-0 select-all break-all font-mono text-[11px] text-amber-600 dark:text-amber-400">{code}</code>
-				{copied
-					? <Check className="h-3 w-3 shrink-0 text-bear" />
-					: <Copy className="h-3 w-3 shrink-0 text-amber-600/70 dark:text-amber-400/70" />}
-			</button>
-			<span aria-live="polite" className="text-[11px] text-muted">
-				{copied === null ? '使用条件以服务商页面为准' : copied ? '已复制' : '复制失败，请手动复制'}
-		</span>
-		</span>
-	)
+function OpenDesignGoIntro() {
+  const offer = OPENDESIGN_GO_PROMO
+  const { video } = offer
+  const highlight = 'whitespace-nowrap font-semibold text-amber-700 dark:text-amber-400'
+  return (
+    <>
+      <span className="mb-1.5 flex flex-wrap items-baseline gap-x-4 gap-y-1">
+        <span><strong className={highlight}>{offer.monthly}</strong>，{offer.monthlyRenewal}</span>
+        <span>{offer.usageNote}</span>
+      </span>
+      <span className="mb-1.5 grid gap-x-4 gap-y-1 sm:grid-cols-[max-content_1fr]">
+        {offer.models.map(model => (
+          <span key={model.name} className="block sm:contents">
+            <span className="inline-block font-medium text-foreground">{model.name}</span>{' '}
+            <span>
+              <span className="inline-block">月用量最高折合 <strong className={highlight}>{model.value}</strong>，</span>
+              <span className="inline-block">相当于首月费用的 <strong className={highlight}>{model.multiple}</strong>。</span>
+            </span>
+          </span>
+        ))}
+      </span>
+      <span className="inline-block">全队共享额度，支持 Codex、Claude Code。</span>
+      <span className="mt-1.5 flex flex-wrap items-baseline gap-y-1">
+        <strong className={highlight}>{video.headline}</strong>
+        <span className="whitespace-nowrap">（{video.spec}）</span>
+        <span>{video.features}</span>
+        <span>{video.alternatives}</span>
+      </span>
+    </>
+  )
 }
 
 // 未配置、清空和未匹配的服务都归入自定义，不依赖服务商的展示顺序。
@@ -231,10 +232,10 @@ const CUSTOM_PRESET: AiPreset = {
 
 const PRESETS: AiPreset[] = [
 	CUSTOM_PRESET,
-	// 🔴 预设顺序是契约: 「自定义」恒在首位, 赞助商 ModelGo 紧随其后, 再到 Modelflare、RunningHub。
-	// 上游把 ModelGo/Modelflare 插到 Custom 之后并移除了 OpenAI 预设, 本仓库只改了渲染形态
-	// (卡片网格 → 下拉), 没动过顺序, 故按上游的排序落位。回归锁见 AI.test.tsx 的
-	// 「keeps Modelflare and RunningHub after ModelGo…」与「…without an OpenAI preset card」。
+	// 🔴 预设顺序是契约: 「自定义」恒在首位, 赞助商 ModelGo 紧随其后, 再到 RunningHub、OpenDesign Go。
+	// 上游 v0.5.5 移除了 Modelflare/x6 赞助并把 OpenDesign Go 提到 DeepSeek 之前, 本仓库只改了
+	// 渲染形态 (卡片网格 → 下拉), 没动过顺序, 故按上游的排序落位。回归锁见 AI.test.tsx 的
+	// 「lists ModelGo immediately after Custom…」与「keeps Custom first and gives each provider a distinct local logo…」。
 	{
 		label: 'ModelGo',
 		logo: modelgoLogo,
@@ -269,37 +270,18 @@ const PRESETS: AiPreset[] = [
 		icon: Sparkles,
 	},
 	{
-		label: 'Modelflare',
-		logo: modelflareLogo,
-		url: 'https://modelflare.dev/v1',
-		model: 'gpt-5.6-sol',
+		label: 'OpenDesign Go',
+		logo: openDesignLogo,
+		logoClassName: 'dark:invert',
+		url: 'https://amr-link.open-design.ai/v1',
+		model: 'deepseek-v4.1-flash',
 		protocol: 'chat_completions',
-		website: MODELFLARE_PROMO_URL,
-		websiteLabel: 'modelflare.dev · 赞助',
-		sponsorBadge: '优惠',
-		description: (
-			<>
-				本项目赞助商 · OpenAI 兼容接口，支持 GPT、Claude、Gemini、Grok 等模型。请在支持目标模型的分组下创建 API Key。
-				<span className="mt-1 block">
-					充值条件、可用分组、缓存计价与优惠码有效期以服务商说明为准。
-				</span>
-				<ModelflareCoupon code="f1cc942c2f674f568106bb244f0f1ac0" />
-			</>
-		),
-		icon: Layers,
-	},
-	{
-		label: 'x6.ai',
-		logo: x6Logo,
-		url: 'https://api.x6.ai/v1',
-		model: 'openai/gpt-6.2-sol-discount',
-		protocol: 'chat_completions',
-		website: 'https://console.x6.ai/register?code=tuSkEebA',
-		websiteLabel: '推广链接 · 查看注册优惠及条件',
-		sponsorBadge: '优惠',
-		hostHints: ['x6.ai'],
-		description: '合作伙伴 · 一个 API Key 通过 OpenAI 兼容接口接入 Claude、GPT、Gemini、Grok 等模型。请填写 x6.ai API Key，并按 Key 的可用范围选择模型。',
-		icon: Zap
+		website: OPENDESIGN_GO_URL,
+		websiteLabel: '查看 OpenDesign Go 套餐',
+		sponsorBadge: '套餐',
+		hostHints: ['open-design'],
+		description: <OpenDesignGoIntro />,
+		icon: Layers
 	},
 	{
 		label: 'DeepSeek',
@@ -333,20 +315,6 @@ const PRESETS: AiPreset[] = [
 		hostHints: ['bigmodel'],
 		description: '智谱 AI 官方 OpenAI 兼容接口。',
 		icon: Gem
-	},
-	{
-		label: 'OpenDesign Go',
-		logo: openDesignLogo,
-		logoClassName: 'dark:invert',
-		url: 'https://amr-link.open-design.ai/v1',
-		model: 'deepseek-v4.1-flash',
-		protocol: 'chat_completions',
-		website: 'https://go.open-design.ai/?utm_source=affiliate&utm_medium=creator&utm_campaign=affiliate_evergreen&utm_content=aff_034&ref=61341905f15d4d15b32e225810ddfc7a',
-		websiteLabel: '前往 OpenDesign Go 注册',
-		sponsorBadge: '合作伙伴',
-		hostHints: ['open-design'],
-		description: 'OpenDesign Go 支持 DeepSeek 等模型，兼容 OpenAI Chat Completions。填写工作区 API Key 即可测试连接。',
-		icon: Layers
 	},
 	{
 		label: 'Codex CLI',

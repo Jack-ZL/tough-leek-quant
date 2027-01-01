@@ -57,6 +57,8 @@ def _rec(symbol: str, d: date, close: float, *, volume: float = 1_000_000.0,
         "turnover_rate": turnover,
         # 港股无涨跌停 → 连板恒 0, 这是 sync_hk_enriched 写出来的真实值
         "consecutive_limit_ups": 0, "consecutive_limit_downs": 0, "quote_ts": 0,
+        # 分红因子是 CN enriched 管道指标, 港股存储中这三列恒 null (scan 补齐)
+        "dividend_yield": None, "dividend_count": None, "payout_ratio": None,
     }
 
 

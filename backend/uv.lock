@@ -3096,7 +3096,7 @@ all = [
 
 [[package]]
 name = "tickflow-stock-panel-backend"
-version = "0.5.3"
+version = "0.5.5"
 source = { editable = "." }
 dependencies = [
     { name = "apscheduler" },

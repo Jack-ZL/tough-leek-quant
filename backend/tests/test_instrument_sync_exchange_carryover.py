@@ -10,7 +10,20 @@ from pathlib import Path
 
 import polars as pl
 
+import pytest
+
 from app.services import instrument_sync as isync
+
+_REAL_COVERAGE_ERROR = isync._coverage_error
+
+
+@pytest.fixture(autouse=True)
+def _bypass_coverage_gate(monkeypatch):
+    """本文件只测 carryover 机制 (1~3 只样本股), 完整性闸门由
+    test_instrument_sync_coverage.py 覆盖; 闸门在 carryover 之后校验合并表的
+    融合顺序由 test_gate_validates_merged_table_after_carryover 用真实闸门覆盖。"""
+    monkeypatch.setattr(isync, "_coverage_error",
+                        lambda rows, expected=None, *, log=True: None)
 
 
 def _write_existing(data_dir: Path) -> None:
@@ -97,3 +110,47 @@ def test_no_existing_table_no_carryover(tmp_path, monkeypatch) -> None:
 
     df = pl.read_parquet(tmp_path / "instruments" / "instruments.parquet")
     assert df.height == 1
+
+
+def _full_rows(*, n_sh: int = 1500, n_sz: int = 1200, n_bj: int = 400) -> list[dict]:
+    """≥3000 唯一代码、三市齐全、深市含 00/30 两段 —— 能通过真实完整性闸门。"""
+    out: list[dict] = []
+    for i in range(n_sh):
+        out.append({"symbol": f"60{i:04d}.SH", "exchange": "SH"})
+    for i in range(n_sz):
+        prefix = "00" if i < n_sz * 2 // 3 else "30"
+        out.append({"symbol": f"{prefix}{i:04d}.SZ", "exchange": "SZ"})
+    for i in range(n_bj):
+        out.append({"symbol": f"83{i:04d}.BJ", "exchange": "BJ"})
+    return [
+        {**r, "name": r["symbol"], "code": r["symbol"].split(".")[0],
+         "region": "CN", "type": "stock"}
+        for r in out
+    ]
+
+
+def test_gate_validates_merged_table_after_carryover(tmp_path, monkeypatch) -> None:
+    """融合顺序: 闸门校验 carryover 之后的合并表。快照缺沪市但历史齐全 →
+    补齐后达标照常写盘 (dev carryover 生效); 合并后仍缺市 → 拒绝写盘 (main
+    fail-closed 不变量), 原文件不动。"""
+    monkeypatch.setattr(isync, "_coverage_error", _REAL_COVERAGE_ERROR)
+    out = tmp_path / "instruments" / "instruments.parquet"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    full = _full_rows()
+    pl.DataFrame(full).write_parquet(out)
+
+    snapshot = [r for r in full if r["exchange"] != "SH"]
+    monkeypatch.setattr(isync, "_fetch_complete_snapshot", lambda path: snapshot)
+    assert isync.sync_instruments(tmp_path) == len(full)
+    df = pl.read_parquet(out)
+    assert df.filter(pl.col("exchange") == "SH").height == 1500  # 历史沪市行保留
+
+    # 历史只有沪市、快照只有深市 → 合并后仍缺北交所, 必须拒绝写盘
+    sh_only = [r for r in full if r["exchange"] == "SH"]
+    pl.DataFrame(sh_only).write_parquet(out)
+    before = out.read_bytes()
+    sz_only = [r for r in full if r["exchange"] == "SZ"]
+    monkeypatch.setattr(isync, "_fetch_complete_snapshot", lambda path: sz_only)
+    with pytest.raises(isync.InstrumentSyncError):
+        isync.sync_instruments(tmp_path)
+    assert out.read_bytes() == before

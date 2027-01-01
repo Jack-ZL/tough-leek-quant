@@ -34,6 +34,7 @@ import {
 	api,
 	type BacktestPriceBasis,
 	type EtfOrders,
+	type SlippageOptions,
 	type StrategyBacktestResult,
 	type ResearchCandidate,
 	type StrategyBacktestTrade,
@@ -44,7 +45,9 @@ import {
 	REGIME_STATE_LABELS,
 } from '@/lib/api'
 import { QK } from '@/lib/queryKeys'
+import { BudgetPreview, PositionPolicyPicker, PositionResult, budgetProblem, policyProblem } from './components/PositionSettings'
 import { EtfOrderSettings, validEtfOrders } from './components/EtfOrderSettings'
+import { CostBreakdown, CostSettings, costProblem, validEtfTime } from './components/EtfCosts'
 import { PRO_DYNAMIC_PRICE_PROVIDER, type DailySnapshotRef, type DailySnapshotScope } from '@/lib/engineJobTypes'
 import { STRATEGY_SOURCE_BADGE_CLASSES, STRATEGY_SOURCE_LABELS } from '@/lib/strategyLibrary'
 import { StrategyPicker } from '@/components/StrategyPicker'
@@ -474,148 +477,138 @@ function fmtScore(v: number | null | undefined): string {
 	return Number(v).toFixed(1)
 }
 
-function DailyTradeChip({ trade, side, strategyName, onClick, signalNames, active }: {
-	trade: StrategyBacktestTrade;
-	side: 'buy' | 'sell';
-	strategyName?: string;
-	onClick?: () => void;
-	signalNames?: Record<string, string>;
-	active?: boolean
-}) {
-	const isBuy = side === 'buy'
-	const tag = trade.sell_lag_sessions == null ? boardTag(trade.symbol) : `T+${trade.sell_lag_sessions}`
-	const lots = !isBuy && trade.exit_shares != null ? trade.exit_shares / 100 : trade.lots
-	const price = isBuy ? trade.entry_price : trade.exit_price
-	const amount = isBuy ? trade.entry_value : trade.exit_value
-	const pnlColor = priceColorClass(trade.pnl_amount ?? trade.pnl_pct)
-	const footerColor = isBuy ? 'text-secondary' : pnlColor
-	const footerText = `仓位 ${fmtPositionPct(trade.position_pct, 2)}`
-	const scoreText = fmtScore(trade.entry_score)
-	const buyStrategy = strategyName || '策略'
+function DailyTradeChip({ trade, etf, side, strategyName, onClick, signalNames, active }: { trade: StrategyBacktestTrade; etf?: boolean; side: 'buy' | 'sell'; strategyName?: string; onClick?: () => void; signalNames?: Record<string, string>; active?: boolean }) {
+  const isBuy = side === 'buy'
+  const tag = trade.sell_lag_sessions == null ? boardTag(trade.symbol) : `T+${trade.sell_lag_sessions}`
+  const lots = !isBuy && trade.exit_shares != null ? trade.exit_shares / 100 : trade.lots
+  const price = isBuy ? trade.entry_price : trade.exit_price
+  const amount = isBuy ? trade.entry_value : trade.exit_value
+  const pnlColor = priceColorClass(trade.pnl_amount ?? trade.pnl_pct)
+  const footerColor = isBuy ? 'text-secondary' : pnlColor
+  const footerText = `仓位 ${fmtPositionPct(trade.position_pct, 2)}`
+  const scoreText = fmtScore(trade.entry_score)
+  const buyStrategy = strategyName || '策略'
 
-	return (
-		<button type="button" onClick={onClick} className={`inline-flex ${isBuy ? 'w-[14.5rem]' : 'w-[14.5rem]'} flex-col gap-0.5 rounded-btn border px-1.5 py-1 text-left text-[11px] leading-4 transition-colors hover:border-accent/45 hover:bg-elevated/60 focus:outline-none focus:ring-1 focus:ring-accent/40 ${isBuy ? 'border-accent/25 bg-accent/5' : 'border-border/70 bg-base/45'
-			} ${active ? 'ring-2 ring-accent/60' : ''}`}>
-			<span className="flex items-center gap-1">
-				<span className={`shrink-0 rounded px-1 py-px text-[9px] font-medium ${isBuy ? 'bg-accent/15 text-accent' : 'bg-elevated text-secondary'
-					}`}>
-					{isBuy ? '买' : '卖'}
-				</span>
-				<span className="min-w-0 flex-1 truncate text-foreground">{trade.name || trade.symbol}</span>
-				{tag &&
-					<span className={`shrink-0 rounded px-1 text-[9px] font-medium ${isBuy ? 'bg-accent/20 text-accent' : 'bg-elevated text-secondary'}`}>{tag}</span>}
-			</span>
-			<span className="flex items-center justify-between gap-2 text-muted">
-				<span className="min-w-0 truncate">
-					<span className="font-mono">{trade.symbol}</span>
-					<span className="mx-1">·</span>
-					<span className="num">{fmtLots(lots)}手</span>
-				</span>
-				{isBuy ? (
-					<span className="num shrink-0 text-secondary">{fmtPrice(price, trade.sell_lag_sessions != null ? 3 : 2)}</span>
-				) : (
-					<span className="flex shrink-0 items-center gap-1.5">
-						<span className="num text-secondary">{fmtPrice(price, trade.sell_lag_sessions != null ? 3 : 2)}</span>
-						<ExitReasonBadge reason={trade.exit_reason} signalId={trade.exit_signal_id} signalNames={signalNames} />
-					</span>
-				)}
-			</span>
-			{isBuy ? (
-				<>
-					<span className="flex items-center justify-between gap-2">
-						<span className="min-w-0 truncate text-muted" title={buyStrategy}>策略 {buyStrategy}</span>
-						<span className="shrink-0 rounded border border-accent/25 bg-accent/10 px-1.5 py-px font-mono text-[10px] text-accent">
-							评分 {scoreText}
-						</span>
-					</span>
-					<span className="flex items-center justify-between gap-2">
-						<span className="num font-medium text-foreground">{fmtMoney(amount)}</span>
-						<span className={`min-w-0 truncate text-right num ${footerColor}`}>{footerText}</span>
-					</span>
-				</>
-			) : (
-				<>
-					<span className="flex items-center justify-between gap-2">
-						<span className="text-muted">卖出</span>
-						<span className="num font-medium text-foreground">{fmtMoney(amount)}</span>
-					</span>
-					<span className="flex items-center justify-between gap-2">
-						<span className="text-muted">盈亏</span>
-						<span className={`flex shrink-0 items-center gap-1.5 text-right num font-medium ${pnlColor}`}>
-							<span>{fmtSignedMoney(trade.pnl_amount)}</span>
-							<span className="text-muted/40">/</span>
-							<span>{fmtPct(trade.pnl_pct)}</span>
-						</span>
-					</span>
-				</>
-			)}
-		</button>
-	)
+  return (
+    <button type="button" onClick={onClick} className={`inline-flex ${isBuy ? 'w-[14.5rem]' : 'w-[14.5rem]'} flex-col gap-0.5 rounded-btn border px-1.5 py-1 text-left text-[11px] leading-4 transition-colors hover:border-accent/45 hover:bg-elevated/60 focus:outline-none focus:ring-1 focus:ring-accent/40 ${
+      isBuy ? 'border-accent/25 bg-accent/5' : 'border-border/70 bg-base/45'
+    } ${active ? 'ring-2 ring-accent/60' : ''}`}>
+      <span className="flex items-center gap-1">
+        <span className={`shrink-0 rounded px-1 py-px text-[9px] font-medium ${
+          isBuy ? 'bg-accent/15 text-accent' : 'bg-elevated text-secondary'
+        }`}>
+          {isBuy ? '买' : '卖'}
+        </span>
+        <span className="min-w-0 flex-1 truncate text-foreground">{trade.name || trade.symbol}</span>
+        {tag && <span className={`shrink-0 rounded px-1 text-[9px] font-medium ${isBuy ? 'bg-accent/20 text-accent' : 'bg-elevated text-secondary'}`}>{tag}</span>}
+      </span>
+      <span className="flex items-center justify-between gap-2 text-muted">
+        <span className="min-w-0 truncate">
+          <span className="font-mono">{trade.symbol}</span>
+          <span className="mx-1">·</span>
+          <span className="num">{fmtLots(lots)}手</span>
+        </span>
+        {isBuy ? (
+          <span className="num shrink-0 text-secondary">{fmtPrice(price, etf || trade.sell_lag_sessions != null ? 3 : 2)}</span>
+        ) : (
+          <span className="flex shrink-0 items-center gap-1.5">
+            <span className="num text-secondary">{fmtPrice(price, etf || trade.sell_lag_sessions != null ? 3 : 2)}</span>
+            <ExitReasonBadge reason={trade.exit_reason} signalId={trade.exit_signal_id} signalNames={signalNames} />
+          </span>
+        )}
+      </span>
+      {isBuy ? (
+        <>
+          <span className="flex items-center justify-between gap-2">
+            <span className="min-w-0 truncate text-muted" title={buyStrategy}>策略 {buyStrategy}</span>
+            <span className="shrink-0 rounded border border-accent/25 bg-accent/10 px-1.5 py-px font-mono text-[10px] text-accent">
+              评分 {scoreText}
+            </span>
+          </span>
+          <span className="flex items-center justify-between gap-2">
+            <span className="num font-medium text-foreground">{fmtMoney(amount)}</span>
+            <span className={`min-w-0 truncate text-right num ${footerColor}`}>{footerText}</span>
+          </span>
+        </>
+      ) : (
+        <>
+          <span className="flex items-center justify-between gap-2">
+            <span className="text-muted">卖出</span>
+            <span className="num font-medium text-foreground">{fmtMoney(amount)}</span>
+          </span>
+          <span className="flex items-center justify-between gap-2">
+            <span className="text-muted">盈亏</span>
+            <span className={`flex shrink-0 items-center gap-1.5 text-right num font-medium ${pnlColor}`}>
+              <span>{fmtSignedMoney(trade.pnl_amount)}</span>
+              <span className="text-muted/40">/</span>
+              <span>{fmtPct(trade.pnl_pct)}</span>
+            </span>
+          </span>
+        </>
+      )}
+    </button>
+  )
 }
 
-function TradeLegCell({ trade, side, signalNames }: {
-	trade: StrategyBacktestTrade;
-	side: 'buy' | 'sell';
-	signalNames?: Record<string, string>
-}) {
-	const isBuy = side === 'buy'
-	// 分钟策略入场携带 "YYYY-MM-DD HH:MM" (盘中触发分钟); 日线口径为纯日期
-	const raw = String(isBuy ? trade.entry_date : trade.exit_date)
-	const date = raw.slice(0, 10)
-	const minuteTime = raw.length > 10 ? raw.slice(11, 16) : ''
-	const signalDate = String(isBuy ? trade.entry_signal_date ?? '' : trade.exit_signal_date ?? '').slice(0, 10)
-	const fills = isBuy ? trade.entry_fills : trade.exit_fills
-	const limit = isBuy ? trade.entry_limit_price : trade.exit_limit_price
-	const price = isBuy ? trade.entry_price : trade.exit_price
-	const amount = isBuy ? trade.entry_value : trade.exit_value
-	const signalId = isBuy ? trade.entry_signal_id : trade.exit_signal_id
-	const signalLabel = signalId ? cnSignal(signalId, signalNames) : null
-	const signalMinute = isBuy ? trade.entry_signal_time : trade.exit_signal_time
-	const signalDateLabel = isBuy || trade.exit_reason === 'signal' ? '信号' : '触发'
+function TradeLegCell({ trade, etf, side, signalNames }: { trade: StrategyBacktestTrade; etf?: boolean; side: 'buy' | 'sell'; signalNames?: Record<string, string> }) {
+  const isBuy = side === 'buy'
+  // 分钟策略入场携带 "YYYY-MM-DD HH:MM" (盘中触发分钟); 日线口径为纯日期
+  const raw = String(isBuy ? trade.entry_date : trade.exit_date)
+  const date = raw.slice(0, 10)
+  const minuteTime = raw.length > 10 ? raw.slice(11, 16) : ''
+  const signalDate = String(isBuy ? trade.entry_signal_date ?? '' : trade.exit_signal_date ?? '').slice(0, 10)
+  const fills = isBuy ? trade.entry_fills : trade.exit_fills
+  const limit = isBuy ? trade.entry_limit_price : trade.exit_limit_price
+  const price = isBuy ? trade.entry_price : trade.exit_price
+  const amount = isBuy ? trade.entry_value : trade.exit_value
+  const signalId = isBuy ? trade.entry_signal_id : trade.exit_signal_id
+  const signalLabel = signalId ? cnSignal(signalId, signalNames) : null
+  const signalMinute = isBuy ? trade.entry_signal_time : trade.exit_signal_time
+  const signalDateLabel = isBuy || trade.exit_reason === 'signal' ? '信号' : '触发'
 
-	return (
-		<div className="min-w-[8.25rem] rounded-btn border border-border/60 bg-base/35 px-2 py-1 text-xs leading-4">
-			<div className="flex items-center justify-between gap-2">
-				<span className="font-mono text-secondary">
-					成交 {date}
-					{minuteTime && (
-						<span className="ml-1 rounded border border-sky-500/30 bg-sky-500/10 px-1 py-px text-[9px] font-medium text-sky-400">{minuteTime}</span>
-					)}
-				</span>
-				<span className={`rounded px-1.5 py-px text-[10px] font-medium ${isBuy ? 'bg-accent/15 text-accent' : 'bg-elevated text-secondary'
-					}`}>
-					{isBuy ? '买' : '卖'}
-				</span>
-			</div>
-			<div className="mt-0.5 flex items-center justify-between gap-2">
-				<span className="num text-foreground">{fmtPrice(price, trade.sell_lag_sessions != null ? 3 : 2)}</span>
-				<span className="num font-medium text-foreground">{fmtMoney(amount)}</span>
-			</div>
-			{signalLabel && (
-				<div className="mt-0.5 text-[10px] text-accent/80 truncate" title={signalLabel}>{signalLabel}</div>
-			)}
-			{limit != null && <div className="mt-0.5 text-[10px] text-secondary">限价 {fmtPrice(limit, 3)}</div>}
-			{!isBuy && !!trade.dividend_amount &&
-				<div className="text-[10px] text-secondary">含红利 {fmtMoney(trade.dividend_amount)}</div>}
-			{!isBuy && trade.exit_shares != null && trade.exit_shares !== trade.shares && (
-				<div className="text-[10px] text-secondary">折算后卖出 {trade.exit_shares} 份</div>
-			)}
-			{fills && (fills.length > 1 || fills[0]?.queue_ahead != null) && (
-				<details className="mt-1 text-[10px] text-secondary" onClick={e => e.stopPropagation()}>
-					<summary className="cursor-pointer text-accent">分 {fills.length} 笔{isBuy ? '买入' : '卖出'}</summary>
-					{fills.map(f => <div className="num whitespace-nowrap" key={f.date + f.time}>
-						{f.date.slice(5)} {f.time} · {f.shares} {trade.sell_lag_sessions != null ? '份' : '股'} × {fmtPrice(f.price, trade.sell_lag_sessions != null ? 3 : 2)}
-						{f.limit_price != null &&
-							<div>限价 {fmtPrice(f.limit_price, 3)}{f.queue_ahead != null && ` · 前方 ${f.queue_ahead} 份`}</div>}
-						{f.depth_at && <div>盘口 {f.depth_at.slice(11)}</div>}
-					</div>)}
-				</details>
-			)}
-			{signalDate && (
-				<div className="mt-0.5 text-[10px] text-muted">{signalDateLabel} {signalDate} {signalMinute}</div>
-			)}
-		</div>
-	)
+  return (
+    <div className="min-w-[8.25rem] rounded-btn border border-border/60 bg-base/35 px-2 py-1 text-xs leading-4">
+      <div className="flex items-center justify-between gap-2">
+        <span className="font-mono text-secondary">
+          成交 {date}
+          {minuteTime && (
+            <span className="ml-1 rounded border border-sky-500/30 bg-sky-500/10 px-1 py-px text-[9px] font-medium text-sky-400">{minuteTime}</span>
+          )}
+        </span>
+        <span className={`rounded px-1.5 py-px text-[10px] font-medium ${
+          isBuy ? 'bg-accent/15 text-accent' : 'bg-elevated text-secondary'
+        }`}>
+          {isBuy ? '买' : '卖'}
+        </span>
+      </div>
+      <div className="mt-0.5 flex items-center justify-between gap-2">
+        <span className="num text-foreground">{fmtPrice(price, etf || trade.sell_lag_sessions != null ? 3 : 2)}</span>
+        <span className="num font-medium text-foreground">{fmtMoney(amount)}</span>
+      </div>
+      {signalLabel && (
+        <div className="mt-0.5 text-[10px] text-accent/80 truncate" title={signalLabel}>{signalLabel}</div>
+      )}
+      {limit != null && <div className="mt-0.5 text-[10px] text-secondary">限价 {fmtPrice(limit, 3)}</div>}
+      {!isBuy && !!trade.dividend_amount && <div className="text-[10px] text-secondary">含红利 {fmtMoney(trade.dividend_amount)}</div>}
+      {!isBuy && trade.exit_shares != null && trade.exit_shares !== trade.shares && (
+        <div className="text-[10px] text-secondary">折算后卖出 {trade.exit_shares} 份</div>
+      )}
+      {fills && (fills.length > 1 || fills[0]?.queue_ahead != null || fills[0]?.slippage != null) && (
+        <details className="mt-1 text-[10px] text-secondary" onClick={e => e.stopPropagation()}>
+          <summary className="cursor-pointer text-accent">{fills.length === 1 ? '成交明细' : `分 ${fills.length} 笔${isBuy ? '买入' : '卖出'}`}</summary>
+          {fills.map(f => <div className="num whitespace-nowrap" key={f.date + f.time}>
+            {f.date.slice(5)} {f.time} · {f.shares} {trade.sell_lag_sessions != null ? '份' : '股'} × {fmtPrice(f.price, etf || trade.sell_lag_sessions != null ? 3 : 2)}
+            {f.limit_price != null && <div>限价 {fmtPrice(f.limit_price, 3)}{f.queue_ahead != null && ` · 前方 ${f.queue_ahead} 份`}</div>}
+            {f.depth_at && <div>盘口 {f.depth_at.slice(11)}</div>}
+            {f.slippage != null && <div>原价 {fmtPrice(f.reference_price, 3)} · 滑点 {fmtMoney(f.slippage)} · 佣金 {fmtMoney(f.fee)}</div>}
+          </div>)}
+        </details>
+      )}
+      {signalDate && (
+        <div className="mt-0.5 text-[10px] text-muted">{signalDateLabel} {signalDate} {signalMinute}</div>
+      )}
+    </div>
+  )
 }
 
 function fmtDuration(ms: number): string {
@@ -1136,12 +1129,6 @@ export function StrategyBacktest({ loadCandidate, onLoadConsumed, snapshotInput 
 	const [positionSizing, setPositionSizing] = useState<'equal' | 'score_weight' | 'policy'>(saved?.positionSizing ?? 'equal')
 	const [positionPolicyId, setPositionPolicyId] = useState<string>(saved?.positionPolicyId ?? '')
 	const [positionPolicyParams, setPositionPolicyParams] = useState<Record<string, number | boolean | string>>(saved?.positionPolicyParams ?? {})
-	const positionPoliciesQ = useQuery({
-		queryKey: QK.positionPolicies,
-		queryFn: api.positionPolicyList,
-		staleTime: 60_000,
-		enabled: positionSizing === 'policy',
-	})
 	const [simMode, setSimMode] = useState<'position' | 'full'>(saved?.mode ?? 'position')
 	const [holdingDays, setHoldingDays] = useState(saved?.holdingDays ?? '5')
 	const [highGranularity, setHighGranularity] = useState(!snapshotInput && (saved?.minuteFill ?? false))
@@ -1211,15 +1198,14 @@ export function StrategyBacktest({ loadCandidate, onLoadConsumed, snapshotInput 
 		if (cfg.asset_type !== 'etf' && cfg.stamp_tax_pct != null) setStampTax(String(Number(cfg.stamp_tax_pct) * 1000))
 		if (cfg.slippage_bps != null) setSlippage(String(cfg.slippage_bps))
 		if (cfg.max_positions != null) setMaxPositions(String(cfg.max_positions))
-		if (cfg.max_exposure_pct != null) setMaxExposure(String(Math.round(Number(cfg.max_exposure_pct) * 100)))
+		if (cfg.max_exposure_pct != null) setMaxExposure(String(round4(Number(cfg.max_exposure_pct) * 100)))
 		if (cfg.initial_capital != null) setInitialCapital(String(cfg.initial_capital))
-		if (cfg.position_sizing === 'equal' || cfg.position_sizing === 'score_weight' || cfg.position_sizing === 'policy') {
-			setPositionSizing(cfg.position_sizing)
-			setPositionPolicyId(typeof cfg.position_policy === 'string' ? cfg.position_policy : '')
-			if (cfg.position_policy_params && typeof cfg.position_policy_params === 'object') {
-				setPositionPolicyParams(cfg.position_policy_params as Record<string, number | boolean | string>)
-			}
-		}
+		const sizing = cfg.position_sizing === 'policy' || cfg.position_sizing === 'score_weight' ? cfg.position_sizing : 'equal'
+		const policyId = sizing === 'policy' && typeof cfg.position_policy === 'string' ? cfg.position_policy : ''
+		setPositionSizing(sizing)
+		setPositionPolicyId(policyId)
+		setPositionPolicyParams(policyId && cfg.position_policy_params && typeof cfg.position_policy_params === 'object'
+			? cfg.position_policy_params : {})
 		if (cfg.mode === 'position' || cfg.mode === 'full') setSimMode(cfg.mode)
 		if (cfg.holding_days != null) setHoldingDays(String(cfg.holding_days))
 		if (cfg.minute_fill != null) setHighGranularity(Boolean(cfg.minute_fill))
@@ -1243,7 +1229,8 @@ export function StrategyBacktest({ loadCandidate, onLoadConsumed, snapshotInput 
 			setRegimeMinScore('')
 		}
 		setMarketFilterSource(filters.market.length ? 'extension' : rf ? 'builtin' : 'off')
-		toast(`已载入「${loadCandidate.name}」配置，可直接复测`, 'success')
+		if (sizing === 'policy' && !policyId) toast('旧配置缺少仓位策略，请重新选择后复测。')
+		else toast(`已载入「${loadCandidate.name}」配置，可直接复测`, 'success')
 		onLoadConsumed?.()
 		// eslint-disable-next-line react-hooks/exhaustive-deps -- 仅在切换候选时执行一次性回填
 	}, [loadCandidate])
@@ -1416,6 +1403,7 @@ export function StrategyBacktest({ loadCandidate, onLoadConsumed, snapshotInput 
 			setDailyPage(0)
 			setTradePage(0)
 			if (snapshotInput) return
+			const run = backtestTask.result.config
 			storage.strategyBacktestLast.set({
 				selectedStrategy,
 				symbols,
@@ -1429,13 +1417,13 @@ export function StrategyBacktest({ loadCandidate, onLoadConsumed, snapshotInput 
 				fees,
 				stampTax,
 				slippage,
-				maxPositions,
-				maxExposure,
-				initialCapital,
-				positionSizing,
-				positionPolicyId,
-				positionPolicyParams,
-				mode: simMode,
+				maxPositions: String(run?.max_positions ?? maxPositions),
+				maxExposure: run?.max_exposure_pct != null ? String(round4(run.max_exposure_pct * 100)) : maxExposure,
+				initialCapital: String(run?.initial_capital ?? initialCapital),
+				positionSizing: run?.position_sizing ?? positionSizing,
+				positionPolicyId: run?.position_policy ?? '',
+				positionPolicyParams: run?.position_policy_params ?? {},
+				mode: run?.mode ?? simMode,
 				holdingDays,
 				minuteFill: isMinuteStrategy ? false : highGranularity,
 				regimeStates,
@@ -1477,8 +1465,12 @@ export function StrategyBacktest({ loadCandidate, onLoadConsumed, snapshotInput 
 	const etfOrders = etfNextMinute && !configuredOrders.buy ? { ...configuredOrders, buy: { ticks: 0 } } : configuredOrders
 	const etfTimedExit = (overrides.etf_exit_time === undefined ? strategyDetail.data?.etf_exit_time : overrides.etf_exit_time) !== null
 	const etfExitTime = String(etfTimedExit ? overrides.etf_exit_time ?? strategyDetail.data?.etf_exit_time ?? '14:50' : '14:50')
-	const etfClockValid = !isEtfMinute || (etfExitTime >= '09:30' && etfExitTime <= '11:30')
-		|| (etfExitTime >= '13:00' && etfExitTime <= '14:55')
+	const etfClockValid = !isEtfMinute || validEtfTime(etfExitTime)
+	const t1Time = etfOrders.t1_exit_time
+	const t1Timed = t1Time != null
+	const t1ExitLabel = t1Timed ? `${t1Time} 触发` : exitFill === 'open_t+1' ? '到期日开盘' : `${etfExitTime} 触发`
+	const etfSettingsValid = !isEtfMinute || (validEtfOrders(etfOrders) && (!t1Timed || validEtfTime(t1Time))
+		&& !costProblem(etfOrders, fees, slippage))
 	const isMinuteLimit = isMinuteStrategy && !isEtfMinute && strategyDetail.data?.minute_entry === 'next_minute_limit'
 	const maxHoldDays = overrides.max_hold_days ?? (isMinuteLimit ? strategyDetail.data?.max_hold_days : null)
 	const expiryOpen = maxHoldDays == null ? '到期日开盘' : `T+${maxHoldDays} 开盘`
@@ -1497,6 +1489,10 @@ export function StrategyBacktest({ loadCandidate, onLoadConsumed, snapshotInput 
 			: `${expiryOpen}退出。`
 	const minuteEntry = isEtfMinute ? (etfOrders.buy ? etfNextMinute ? '下一分钟限价' : '当日限价' : '下一有成交分钟开盘') : isMinuteLimit ? '下一分钟限价' : '信号分钟收盘'
 	const isPostAuction = strategyDetail.data?.entry_execution === 'post_auction'
+	const fixedModel = isPostAuction || hasMinuteExit
+	const executionCosts: SlippageOptions = fixedModel ? {} : overrides.execution_costs ?? {}
+	const costSettings = isEtfMinute ? etfOrders : executionCosts
+	const costError = isEtfMinute ? null : costProblem(executionCosts, fees, slippage, assetType === 'etf' ? '0' : stampTax)
 	const requestedEntryFill = isPostAuction ? 'open_t' : entryFill
 	const requestedExitFill = isPostAuction || isMinuteLimit ? 'open_t+1' : exitFill
 	const dynamicProblem = !dynamicMode ? null
@@ -1526,14 +1522,25 @@ export function StrategyBacktest({ loadCandidate, onLoadConsumed, snapshotInput 
 		&& (lastFilterConfig?.asset_type ?? 'stock') === assetType
 		&& lastFilterConfig?.snapshot?.snapshot_id === snapshotInput?.ref.snapshot_id
 		? lastFilterConfig?.filter_data_version as string | undefined : undefined
-	const useEtfPolicy = isEtfMinute && simMode === 'position' && positionSizing === 'policy'
-	const canRun = etfClockValid && (!isEtfMinute || validEtfOrders(etfOrders)) && !(useEtfPolicy && !positionPolicyId) && !(isEtfMinute && minuteStartMismatch) && !dynamicProblem && !filterProblem && !!selectedStrategy && !strategyDetail.isLoading && !backtestDataUnavailable
+	const supportsPolicy = !isPostAuction && !hasMinuteExit
+	const effectiveSizing = simMode === 'full' || (!supportsPolicy && positionSizing === 'policy') ? 'equal' : positionSizing
+	const usePolicy = effectiveSizing === 'policy'
+	const positionPoliciesQ = useQuery({
+		queryKey: QK.positionPolicies,
+		queryFn: api.positionPolicyList,
+		enabled: usePolicy,
+		staleTime: 60_000,
+	})
+	const budgetError = simMode === 'position' ? budgetProblem(Number(initialCapital), Number(maxPositions), Number(maxExposure)) : null
+	const policyError = usePolicy ? policyProblem(positionPoliciesQ, positionPolicyId, positionPolicyParams) : null
+	const canRun = etfClockValid && etfSettingsValid && !costError && !budgetError && !policyError && !(isEtfMinute && minuteStartMismatch) && !dynamicProblem && !filterProblem && !!selectedStrategy && !strategyDetail.isLoading && !backtestDataUnavailable
 		&& (!snapshotInput || (!!strategyDetail.data && !isMinuteStrategy && !isPostAuction))
 	const handleRun = (force = false, useLatest = false) => {
 		if (!canRun || !selectedStrategy) return
 		const requestOverrides = detail
 			? normalizeStrategyOverrides(detail, overrides)
-			: overrides
+			: { ...overrides }
+		if (isEtfMinute || fixedModel) delete requestOverrides.execution_costs
 		startBacktest({
 			strategy_id: selectedStrategy,
 			asset_type: assetType,
@@ -1547,14 +1554,12 @@ export function StrategyBacktest({ loadCandidate, onLoadConsumed, snapshotInput 
 			exit_fill: requestedExitFill,
 			commission_pct: Number(fees) / 10000,
 			stamp_tax_pct: assetType === 'etf' ? 0 : Number(stampTax) / 1000,
-			slippage_bps: Number(slippage),
+			slippage_bps: costSettings.slippage_model === 'ticks' ? 0 : Number(slippage),
 			max_positions: Number(maxPositions),
 			max_exposure_pct: Number(maxExposure) / 100,
 			initial_capital: Number(initialCapital),
-			position_sizing: (isPostAuction || hasMinuteExit || (isEtfMinute && simMode === 'full')) && positionSizing === 'policy' ? 'equal' : positionSizing,
-			...(!isPostAuction && !hasMinuteExit && (!isEtfMinute || useEtfPolicy) && positionSizing === 'policy' && positionPolicyId
-				? { position_policy: positionPolicyId, position_policy_params: positionPolicyParams }
-				: {}),
+			position_sizing: effectiveSizing,
+			...(usePolicy ? { position_policy: positionPolicyId, position_policy_params: positionPolicyParams } : {}),
 			params: strategyParams,
 			overrides: isEtfMinute ? {
 				...requestOverrides,
@@ -1675,14 +1680,30 @@ export function StrategyBacktest({ loadCandidate, onLoadConsumed, snapshotInput 
 			...(etf ? [num(t.entry_limit_price), num(t.exit_limit_price), num(t.exit_shares), num(t.dividend_amount), num(t.quantity_ratio)] : []),
 			].map(csvEsc).join(','))
 		}
+		const executionCosts = result.stats?.execution_costs
+		if (executionCosts) {
+			const c = executionCosts
+			lines.push('', '# 损益拆分', 'scope,slippage_model,slippage_bps,slippage_ticks,gross_pnl,gross_return,commission,stamp_tax,slippage,net_pnl,reference_notional,effective_slippage_bps,intraday_pnl,overnight_pnl,overnight_missing,unattributed_positions,unattributed_pnl',
+				[c.scope, c.slippage_model, num(c.slippage_bps), c.slippage_model === 'ticks' ? num(c.slippage_ticks) : '',
+				num(c.gross_pnl), num(c.gross_return), num(c.commission), num(c.stamp_tax), num(c.slippage), num(c.net_pnl),
+				num(c.reference_notional), num(c.effective_slippage_bps), num(c.intraday_pnl), num(c.overnight_pnl),
+				num(c.overnight_missing), num(c.unattributed_positions), num(c.unattributed_pnl)].join(','))
+		}
 		if (etf) {
-			lines.push('', '# ETF 分笔成交', 'symbol,side,date,time,shares,price,fee,limit_price,queue_ahead,depth_at')
+			const costs = result.stats?.etf_costs
+			if (costs) {
+				lines.push('', '# ETF 损益拆分', 'slippage_model,gross_pnl,gross_return,commission,slippage,net_pnl,reference_notional,effective_slippage_bps,intraday_pnl,overnight_pnl,overnight_missing',
+					[result.stats.etf_orders?.slippage_model ?? 'rounded', num(costs.gross_pnl), num(costs.gross_return),
+					num(costs.commission), num(costs.slippage), num(costs.net_pnl), num(costs.reference_notional),
+					num(costs.effective_slippage_bps), num(costs.intraday_pnl), num(costs.overnight_pnl), num(costs.overnight_missing)].join(','))
+			}
+			lines.push('', '# ETF 分笔成交', 'symbol,side,date,time,shares,price,fee,limit_price,queue_ahead,depth_at,reference_price,slippage')
 			const pending = result.stats?.etf_open_positions ?? []
 			for (const t of [...(result.trades ?? []), ...pending]) {
 				for (const side of ['entry', 'exit'] as const) {
 					for (const f of t[`${side}_fills`] ?? []) {
 						lines.push([t.symbol, side, f.date, f.time, num(f.shares), num(f.price), num(f.fee), num(f.limit_price),
-						num(f.queue_ahead), f.depth_at ?? ''].map(csvEsc).join(','))
+						num(f.queue_ahead), f.depth_at ?? '', num(f.reference_price), num(f.slippage)].map(csvEsc).join(','))
 					}
 				}
 			}
@@ -1914,6 +1935,9 @@ export function StrategyBacktest({ loadCandidate, onLoadConsumed, snapshotInput 
 	const trailingTakeProfitActivatePct = overrides.trailing_take_profit_activate == null ? '' : String(round4(Math.abs(Number(overrides.trailing_take_profit_activate)) * 100))
 	const trailingTakeProfitDrawdownPct = overrides.trailing_take_profit_drawdown == null ? '' : String(round4(Math.abs(Number(overrides.trailing_take_profit_drawdown)) * 100))
 	const maxHoldDaysValue = maxHoldDays == null ? '' : String(maxHoldDays)
+	const positionCapacity = isMinuteLimit
+		? Math.min(Number(maxPositions), Number(detail?.minute_position_limit ?? 1), Number(strategyParams.max_picks ?? Infinity))
+		: Number(maxPositions)
 	const targetPositionPct = Number(maxPositions) > 0 ? Number(maxExposure) / Number(maxPositions) : 0
 
 	const updateOverride = (key: string, value: any) => {
@@ -2127,7 +2151,7 @@ export function StrategyBacktest({ loadCandidate, onLoadConsumed, snapshotInput 
 												: minuteDisplay?.entry_hint ?? ' 只核验下一分钟限价成交。'}
 											{minuteExitHint}
 											{hasMinuteExit && ' 历史竞价按行情时间模拟，无法核实实时送达。'}
-											{' '}仓位模拟最多持有 {Math.min(Number(maxPositions), Number(strategyParams.max_picks ?? detail?.minute_position_limit ?? 1))} 只，空余名额保留现金。
+											{' '}仓位模拟最多持有 {positionCapacity} 只，空余名额保留现金。
 											{hasMinuteExit && preset && simMode === 'position' && (
 												<span className="mt-1 block">
 													当前单笔预算约为账户的 {targetPositionPct.toFixed(1)}%。
@@ -2169,6 +2193,21 @@ export function StrategyBacktest({ loadCandidate, onLoadConsumed, snapshotInput 
 											<span className={etfClockValid ? 'text-secondary' : 'text-danger'}>
 												{!etfTimedExit ? '仅按风控或持仓期限卖出。' : etfClockValid ? '到时停止开新 T+0 仓。' : '可选 09:30–11:30 或 13:00–14:55'}
 											</span>
+										</div>
+									)}
+									{isEtfMinute && (
+										<div className="mt-1.5 flex flex-wrap items-center gap-2 text-xs">
+											<label className="inline-flex items-center gap-1">
+												<input type="checkbox" checked={t1Timed} onChange={e => updateOverride('etf_orders',
+													{ ...etfOrders, t1_exit_time: e.target.checked ? '10:30' : null })} />
+												T+1 到期定时离场
+											</label>
+											<input type="time" disabled={!t1Timed} min="09:30" max="14:55" aria-label="T+1 离场信号时间"
+												value={t1Time ?? '10:30'} onChange={e => updateOverride('etf_orders', { ...etfOrders, t1_exit_time: e.target.value })}
+												className="rounded-btn border border-border bg-base px-2 py-1 text-foreground" />
+											{t1Timed && !validEtfTime(t1Time)
+												? <span className="text-danger">可选 09:30–11:30 或 13:00–14:55</span>
+												: <span className="text-secondary">{t1Timed ? '到期日触发，风控可在解锁后提前卖出。' : `按到期退出设置执行，${t1ExitLabel}。`}</span>}
 										</div>
 									)}
 									{minuteStartMismatch && (
@@ -2379,9 +2418,11 @@ export function StrategyBacktest({ loadCandidate, onLoadConsumed, snapshotInput 
 								)}
 							</div>
 							<div>
-								<label className="mb-1 block text-[11px] text-secondary">{isEtfMinute ? (etfTimedExit ? 'T+1 到期退出' : '到期退出') : '清仓口径'}</label>
+								<label className="mb-1 block text-[11px] text-secondary">{isEtfMinute ? (etfTimedExit ? 'T+1 到期退出' : t1Timed ? 'T+0 到期退出' : '到期退出') : '清仓口径'}</label>
 								{isPostAuction ? (
 									<div className={`${INPUT_CLS} text-secondary`}>到期日开盘</div>
+								) : isEtfMinute && etfTimedExit && t1Timed ? (
+									<div className={`${INPUT_CLS} text-secondary`}>{t1ExitLabel}</div>
 								) : isMinuteLimit ? (
 									<div className={`${INPUT_CLS} truncate text-secondary`} title={minuteExitHint}>
 										{minuteExit}
@@ -2422,117 +2463,83 @@ export function StrategyBacktest({ loadCandidate, onLoadConsumed, snapshotInput 
 
 					{/* 资金、仓位与交易费率 */}
 					{simMode === 'position' && (
-						<div className="space-y-2.5 rounded-btn border border-border bg-surface p-2.5">
+						<fieldset disabled={isPending} className="min-w-0 space-y-2.5 rounded-btn border border-border bg-surface p-2.5 disabled:opacity-70">
 							<div className="flex items-center justify-between">
 								<span className="text-xs font-medium text-foreground">资金与仓位</span>
 								<span className="rounded bg-elevated px-1.5 py-0.5 text-[10px] tabular-nums text-secondary">
-									单票约 {Number.isFinite(targetPositionPct) ? targetPositionPct.toFixed(1) : '—'}%
+									{isEtfMinute ? '每个名额' : '单票上限'} {budgetError ? '—' : targetPositionPct.toFixed(1) + '%'}
 								</span>
 							</div>
 							<div className="grid grid-cols-2 gap-2">
 								<div>
 									<label className="mb-1 block text-[11px] text-secondary">初始资金</label>
-									<input type="number" value={initialCapital} onChange={e => setInitialCapital(e.target.value)}
+									<input type="number" aria-label="初始资金" min={0.01} step="any" value={initialCapital} onChange={e => setInitialCapital(e.target.value)}
 										className={INPUT_CLS} />
 								</div>
 								<div>
 									<label className="mb-1 block text-[11px] text-secondary">买入权重</label>
-									<select value={(isPostAuction || hasMinuteExit) && positionSizing === 'policy' ? 'equal' : positionSizing} onChange={e => setPositionSizing(e.target.value as any)} className={INPUT_CLS}>
+									<select aria-label="买入权重" value={effectiveSizing} onChange={e => setPositionSizing(e.target.value as typeof positionSizing)} className={INPUT_CLS}>
 										<option value="equal">等权买入</option>
 										<option value="score_weight">评分加权</option>
-										{!isPostAuction && !hasMinuteExit && <option value="policy">自定义策略</option>}
+										{supportsPolicy && <option value="policy">自定义策略</option>}
 									</select>
 								</div>
 								<div>
 									<label className="mb-1 block text-[11px] text-secondary">最大持仓数</label>
-									<input type="number" value={maxPositions} onChange={e => setMaxPositions(e.target.value)}
+									<input type="number" aria-label="最大持仓数" min={1} step={1} value={maxPositions} onChange={e => setMaxPositions(e.target.value)}
 										className={INPUT_CLS} />
 								</div>
 								<div>
 									<label className="mb-1 block text-[11px] text-secondary">最大总仓位(%)</label>
-									<input type="number" min={0} max={100} value={maxExposure} onChange={e => setMaxExposure(e.target.value)}
+									<input type="number" aria-label="最大总仓位(%)" min={0} max={100} step="any" value={maxExposure} onChange={e => setMaxExposure(e.target.value)}
 										className={INPUT_CLS} />
 								</div>
 							</div>
-							{!isPostAuction && !hasMinuteExit && positionSizing === 'policy' && (
-								<div className="space-y-2 rounded-input border border-border/70 bg-base/40 p-2">
-									{useEtfPolicy &&
-										<p className="text-[11px] text-secondary">每批信号独立分配可用预算，挂单占用资金和名额。{!positionPolicyId && '请选择仓位策略。'}</p>}
-									<select
-										value={positionPolicyId}
-										onChange={e => setPositionPolicyId(e.target.value)}
-										className={INPUT_CLS}
-									>
-										<option value="">选择仓位策略…</option>
-										{(positionPoliciesQ.data?.policies ?? []).map(p => (
-											<option key={p.id} value={p.id}>{p.label}</option>
-										))}
-									</select>
-									{(positionPoliciesQ.data?.policies ?? [])
-										.find(p => p.id === positionPolicyId)
-										?.params.map(pd => (
-											<label key={pd.id} className="flex items-center justify-between gap-2 text-xs text-secondary">
-												<span className="truncate">{pd.label || pd.id}</span>
-												{pd.type === 'bool' ? (
-													<input
-														type="checkbox"
-														checked={Boolean(positionPolicyParams[pd.id] ?? pd.default)}
-														onChange={e => setPositionPolicyParams(prev => ({
-															...prev,
-															[pd.id]: e.target.checked
-														}))}
-													/>
-												) : (
-													<input
-														type="number"
-														value={Number(positionPolicyParams[pd.id] ?? pd.default ?? 0)}
-														step={pd.step ?? 'any'}
-														onChange={e => setPositionPolicyParams(prev => ({
-															...prev,
-															[pd.id]: Number(e.target.value)
-														}))}
-														className={`${INPUT_CLS} w-24`}
-													/>
-												)}
-											</label>
-										))}
-									<div className="text-[10px] text-muted">
-										在 设置 → 定义 → 仓位策略 创建与管理；建仓时按当日候选与历史表现动态分配资金。
-									</div>
-								</div>
+							{budgetError ? <p role="alert" className="text-[11px] text-danger">{budgetError}</p> : (
+								<BudgetPreview capital={Number(initialCapital)} positions={Number(maxPositions)} exposure={Number(maxExposure)}
+									capacity={positionCapacity} etf={isEtfMinute} sizing={effectiveSizing} />
 							)}
-
-							<div className="border-t border-border/60 pt-2">
-								<button
-									type="button"
-									aria-expanded={feeSettingsOpen}
-									onClick={() => setFeeSettingsOpen(v => !v)}
-									className="flex w-full items-center justify-between gap-2 text-left text-[11px] text-secondary hover:text-foreground"
-								>
-									<span>交易费率</span>
-									<span className="flex items-center gap-1 font-mono text-[10px] text-muted">
-										佣{fees}‱ · 税{assetType === 'etf' ? 0 : stampTax}‰ · 滑{slippage}‱
-										<ChevronDown className={`h-3 w-3 transition-transform ${feeSettingsOpen ? 'rotate-180' : ''}`} />
-									</span>
-								</button>
-								{feeSettingsOpen && (
-									<div className="mt-2 grid grid-cols-3 gap-2">
-										<div>
-											<label className="mb-1 block text-[10px] font-medium text-secondary">佣金 ‱</label>
-											<input type="number" min={0} value={fees} onChange={e => setFees(e.target.value)} className={INPUT_CLS} />
-										</div>
-										<div>
-											<label className="mb-1 block text-[10px] font-medium text-secondary">印花税 ‰</label>
-											<input type="number" min={0} disabled={assetType === 'etf'} value={assetType === 'etf' ? '0' : stampTax} onChange={e => setStampTax(e.target.value)} className={INPUT_CLS} />
-										</div>
-										<div>
-											<label className="mb-1 block text-[10px] font-medium text-secondary">滑点 ‱</label>
-											<input type="number" min={0} value={slippage} onChange={e => setSlippage(e.target.value)} className={INPUT_CLS} />
-										</div>
-									</div>
-								)}
-							</div>
-						</div>
+							{!supportsPolicy && <p className="text-[11px] text-secondary">当前策略不支持自定义仓位，按上方买入权重运行。</p>}
+							{usePolicy && (
+								<PositionPolicyPicker
+									query={positionPoliciesQ}
+									id={positionPolicyId}
+									values={positionPolicyParams}
+									problem={policyError}
+									onSelect={id => { setPositionPolicyId(id); setPositionPolicyParams({}) }}
+									onChange={setPositionPolicyParams}
+								/>
+							)}
+						</fieldset>
+					)}
+					{!isEtfMinute && (
+						<fieldset disabled={isPending} className="min-w-0 rounded-btn border border-border bg-surface p-2.5 disabled:opacity-70">
+							<button
+								type="button"
+								aria-expanded={feeSettingsOpen}
+								onClick={() => setFeeSettingsOpen(v => !v)}
+								className="flex w-full items-center justify-between gap-2 text-left text-[11px] text-secondary hover:text-foreground"
+							>
+								<span>交易费率与滑点</span>
+								<span className="flex items-center gap-1 font-mono text-[10px] text-muted">
+									佣{fees}‱ · 税{assetType === 'etf' ? 0 : stampTax}‰ · {executionCosts.slippage_model === 'ticks'
+										? `滑${executionCosts.slippage_ticks ?? 1}档`
+										: `滑${slippage}‱${executionCosts.slippage_model === 'rounded' ? '取整' : ''}`}
+									<ChevronDown className={`h-3 w-3 transition-transform ${feeSettingsOpen ? 'rotate-180' : ''}`} />
+								</span>
+							</button>
+							{feeSettingsOpen ? (
+								<CostSettings orders={executionCosts} onChange={value => updateOverride('execution_costs', value)}
+									fees={fees} setFees={setFees} slippage={slippage} setSlippage={setSlippage}
+									stamp={assetType === 'etf' ? '0' : stampTax} setStamp={setStampTax} asset={assetType} fixedModel={fixedModel} />
+							) : costError && <p role="alert" className="mt-2 text-[11px] text-danger">{costError}</p>}
+						</fieldset>
+					)}
+					{isEtfMinute && (
+						<fieldset disabled={isPending} className="min-w-0 disabled:opacity-70">
+							<CostSettings asset="etf-minute" orders={etfOrders} onChange={orders => updateOverride('etf_orders', orders)}
+								fees={fees} setFees={setFees} slippage={slippage} setSlippage={setSlippage} />
+						</fieldset>
 					)}
 					{simMode === 'full' && (
 						<div className="rounded-btn border border-accent/20 bg-accent/5 px-2.5 py-2 text-[11px] leading-relaxed text-secondary">
@@ -2896,7 +2903,7 @@ export function StrategyBacktest({ loadCandidate, onLoadConsumed, snapshotInput 
 											<dd className="mt-0.5 text-foreground">
 												{isPostAuction ? '09:30 连续竞价限价' : isMinuteStrategy ? minuteEntry : entryFill === 'open_t' ? '当日开盘' : entryFill === 'close_t' ? '信号日收盘' : '次日开盘'}
 												{' / '}
-												{isPostAuction ? '到期日开盘' : isEtfMinute ? (etfTimedExit ? `T+0 ${etfExitTime} 触发` : '风控或到期退出') : isMinuteLimit ? minuteExit : isMinuteStrategy ? minuteExpiry : exitFill === 'signal_next_minute' ? '分钟触发' : exitFill === 'open_t+1' ? '次日开盘' : '信号日收盘'}
+												{isPostAuction ? '到期日开盘' : isEtfMinute ? `T+0 ${etfTimedExit ? etfExitTime : '风控或到期'} · T+1 ${t1ExitLabel}` : isMinuteLimit ? minuteExit : isMinuteStrategy ? minuteExpiry : exitFill === 'signal_next_minute' ? '分钟触发' : exitFill === 'open_t+1' ? '次日开盘' : '信号日收盘'}
 											</dd>
 										</div>
 									</dl>
@@ -2988,7 +2995,6 @@ export function StrategyBacktest({ loadCandidate, onLoadConsumed, snapshotInput 
 						{result.stats?.etf_orders?.queue === 'estimate' && ' 按分钟量估算排队。'}
 						{!!result.stats?.pending_shares && ` 期末还持有 ${result.stats.pending_shares.toLocaleString()} 份。`}
 						{!!result.stats?.execution?.queue_wait_minutes && ` 触价后仍需排队的委托累计等待 ${result.stats.execution.queue_wait_minutes} 分钟。`}
-						{!!result.stats?.execution?.position_policy_fallback && ` 仓位策略异常，${result.stats.execution.position_policy_fallback} 批已回退等权。`}
 						{!!result.stats?.etf_actions?.length && ` 分红已到账 ${fmtMoney(result.stats.dividend_paid)} 元，待到账 ${fmtMoney(result.stats.dividend_receivable)} 元，份额折算 ${result.stats.etf_actions.filter((a: {
 							quantity_ratio: number
 						}) => a.quantity_ratio !== 1).length} 次。`}
@@ -3161,6 +3167,7 @@ export function StrategyBacktest({ loadCandidate, onLoadConsumed, snapshotInput 
 										</button>
 									</div>
 								</div>
+								<PositionResult result={result} />
 								{(
 									(result.strategy_info.composite_children && result.strategy_info.composite_children.length > 0)
 									|| result.strategy_info.stop_loss != null
@@ -3260,6 +3267,12 @@ export function StrategyBacktest({ loadCandidate, onLoadConsumed, snapshotInput 
 							</div>
 						</div>
 
+						{result.stats.etf_costs && (
+							<CostBreakdown costs={result.stats.etf_costs} orders={result.stats.etf_orders} bps={result.config.slippage_bps} />
+						)}
+						{result.stats.execution_costs && (
+							<CostBreakdown costs={result.stats.execution_costs} bps={result.stats.execution_costs.slippage_bps} />
+						)}
 						{result.stats.benchmark_return === null && (
 							<p className="text-xs text-secondary">
 								{result.equity_curve.length < 2
@@ -3383,7 +3396,7 @@ export function StrategyBacktest({ loadCandidate, onLoadConsumed, snapshotInput 
 																) : (
 																	<div className="flex flex-wrap gap-1.5">
 																		{row.buys.map((t, i) => (
-																			<DailyTradeChip key={`buy-${t.symbol}-${t.entry_date}-${t.exit_date}-${i}`} trade={t} side="buy" strategyName={result?.strategy_info?.name ?? selectedStrategyName} onClick={() => setChartOverlay({
+																			<DailyTradeChip etf={result.config.asset_type === 'etf'} key={`buy-${t.symbol}-${t.entry_date}-${t.exit_date}-${i}`} trade={t} side="buy" strategyName={result?.strategy_info?.name ?? selectedStrategyName} onClick={() => setChartOverlay({
 																				kind: 'trade',
 																				trade: t,
 																				source: 'daily'
@@ -3398,7 +3411,7 @@ export function StrategyBacktest({ loadCandidate, onLoadConsumed, snapshotInput 
 																) : (
 																	<div className="flex flex-wrap gap-1.5">
 																		{row.sells.map((t, i) => (
-																			<DailyTradeChip key={`sell-${t.symbol}-${t.entry_date}-${t.exit_date}-${i}`} trade={t} side="sell" onClick={() => setChartOverlay({
+																			<DailyTradeChip etf={result.config.asset_type === 'etf'} key={`sell-${t.symbol}-${t.entry_date}-${t.exit_date}-${i}`} trade={t} side="sell" onClick={() => setChartOverlay({
 																				kind: 'trade',
 																				trade: t,
 																				source: 'daily'
@@ -3487,10 +3500,10 @@ export function StrategyBacktest({ loadCandidate, onLoadConsumed, snapshotInput 
 															<div className="mt-0.5 font-mono text-[11px] text-muted">{t.symbol}</div>
 														</td>
 														<td className="px-4 py-2.5">
-															<TradeLegCell trade={t} side="buy" signalNames={signalNames} />
+															<TradeLegCell etf={result.config.asset_type === 'etf'} trade={t} side="buy" signalNames={signalNames} />
 														</td>
 														<td className="px-4 py-2.5">
-															<TradeLegCell trade={t} side="sell" signalNames={signalNames} />
+															<TradeLegCell etf={result.config.asset_type === 'etf'} trade={t} side="sell" signalNames={signalNames} />
 														</td>
 														<td className="px-4 py-2.5 text-right">
 															<div className="num text-foreground">{fmtPct(t.position_pct, 2)}</div>

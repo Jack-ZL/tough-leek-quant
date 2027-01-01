@@ -45,6 +45,7 @@ import {
 import { loadStockExternalTemplate, saveStockExternalTemplate } from '@/lib/stock-external-link'
 import { ZOOM_MIN, ZOOM_MAX, ZOOM_STEP, getPageZoom, setPageZoom } from '@/lib/pageZoom'
 import { DataDirCard } from './DataDirCard'
+import { SystemNotifications } from './SystemNotifications'
 
 // 回测 worker RSS 内存上限 (GiB) 界面范围; 与后端 BacktestWorkerRssLimitIn 校验一致
 const BACKTEST_RSS_LIMIT_GIB_MIN = 0
@@ -327,23 +328,25 @@ export function SettingsSystemPanel() {
 				</div>
 			</section>
 
-			<section className="rounded-card border border-border bg-surface p-5 mt-6">
-				<div className="flex items-center gap-2 mb-4">
-					<Bell className="h-4 w-4 text-accent" />
-					<h3 className="text-sm font-medium text-foreground">通知弹窗</h3>
-				</div>
+      <section className="rounded-card border border-border bg-surface p-5 mt-6">
+        <div className="flex items-center gap-2 mb-4">
+          <Bell className="h-4 w-4 text-accent" />
+          <h3 className="text-sm font-medium text-foreground">通知与声音</h3>
+        </div>
 
-				<ToggleRow
-					label="开启监控通知弹窗"
-					desc="收到监控告警时在右下角弹出通知卡片"
-					checked={toastEnabled}
-					disabled={saving}
-					onChange={(v) => {
-						setUiPref('alert_toast_enabled', v ? '1' : '0')
-						setToastEnabled(v)
-						refreshAlertToastConfig()
-					}}
-				/>
+        <SystemNotifications />
+
+        <ToggleRow
+          label="开启监控通知弹窗"
+          desc="收到监控告警时在右下角弹出通知卡片"
+          checked={toastEnabled}
+          disabled={saving}
+          onChange={(v) => {
+            setUiPref('alert_toast_enabled', v ? '1' : '0')
+            setToastEnabled(v)
+            refreshAlertToastConfig()
+          }}
+        />
 
 				<div className="flex items-center justify-between gap-4 py-2">
 					<div className="min-w-0">

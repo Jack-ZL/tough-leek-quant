@@ -114,7 +114,14 @@ it('keeps Custom first and gives each provider a distinct local logo without cha
     expect(logo?.getAttribute('src')).toMatch(/^(?:\/(?!\/)|data:image\/)/)
     return logo?.src
   })
-  expect(providers).toHaveLength(9)
+  // dev 下拉选项额外渲染 presetMeta (域名/本机提示); 按「标签+赞助徽章」断言上游顺序契约。
+  expect(providers.map(button => {
+    const label = button.querySelector('span.flex-1')?.textContent ?? ''
+    const badge = button.querySelector('span.rounded-full')?.textContent ?? ''
+    return label + badge
+  })).toEqual([
+    'ModelGo优惠', 'RunningHub优惠', 'OpenDesign Go套餐', 'DeepSeek', '通义千问', '智谱 GLM', 'Codex CLI',
+  ])
   expect(new Set(logos).size).toBe(providers.length)
   expect(providerOptions().find(option => option.getAttribute('aria-selected') === 'true')?.textContent).toContain('Codex CLI')
 })
@@ -209,14 +216,13 @@ it('lists ModelGo immediately after Custom and ignores backend defaults when unc
   await setup()
 
   await openProviderList()
-  const [custom, modelGo, runningHub, modelflare] = providerOptions()
+  const [custom, modelGo, runningHub] = providerOptions()
   expect(custom.textContent).toContain('自定义')
   expect(custom.getAttribute('aria-selected')).toBe('true')
   expect(modelGo.textContent).toContain('ModelGo')
   expect(modelGo.textContent).toContain('优惠')
   expect(modelGo.getAttribute('aria-selected')).toBe('false')
   expect(runningHub.textContent).toContain('RunningHub')
-  expect(modelflare.textContent).toContain('Modelflare')
   const baseUrl = host.querySelector<HTMLInputElement>('input[placeholder^="https://"]')!
   const keyInput = host.querySelector<HTMLInputElement>('input[type="password"]')!
   expect(baseUrl.value).toBe('')
@@ -254,44 +260,6 @@ it('lists ModelGo immediately after Custom and ignores backend defaults when unc
   await openProviderList()
   await act(async () => providerOptions()[2].click())
   expect(keyInput.value).toBe('')
-})
-
-it('restores the Modelflare offer, copies its coupon and uses the preset endpoint for testing', async () => {
-  const fetcher = vi.fn(async () => new Response(JSON.stringify({ ok: true })))
-  const writeText = vi.fn().mockRejectedValueOnce(new Error('clipboard unavailable')).mockResolvedValue(undefined)
-  vi.stubGlobal('fetch', fetcher)
-  vi.stubGlobal('navigator', { clipboard: { writeText } })
-  await setup()
-  await selectProvider('Modelflare')
-
-  expect(host.textContent).toContain('充值条件、可用分组、缓存计价与优惠码有效期以服务商说明为准')
-  expect(host.querySelector('a[href^="https://modelflare.dev/"]')?.getAttribute('href')).toBe(
-    'https://modelflare.dev/sign-up?partner=CFYSN0AM2APC',
-  )
-  expect(host.querySelector('[aria-label="获取模型列表"]')).toBeNull()
-  const coupon = 'f1cc942c2f674f568106bb244f0f1ac0'
-  expect(host.querySelector('code')?.textContent).toBe(coupon)
-  await click(coupon)
-  expect(host.textContent).toContain('复制失败，请手动复制')
-  await click(coupon)
-  expect(writeText).toHaveBeenCalledWith(coupon)
-  expect(host.textContent).toContain('已复制')
-  expect(aiCalls(fetcher)).toHaveLength(0)
-
-  const keyInput = host.querySelector<HTMLInputElement>('input[type="password"]')!
-  await act(async () => {
-    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(keyInput, 'test-modelflare-key')
-    keyInput.dispatchEvent(new Event('input', { bubbles: true }))
-  })
-  await click('测试连接')
-  const tested = aiCalls(fetcher)
-  expect(tested).toHaveLength(1)
-  const [url, init] = tested[0]
-  expect(url).toBe('/api/settings/ai/test')
-  expect(bodyOf(init)).toEqual({
-    provider: 'openai_compat', protocol: 'chat_completions', base_url: 'https://modelflare.dev/v1',
-    model: 'gpt-5.6-sol', api_key: 'test-modelflare-key',
-  })
 })
 
 it('shows the Custom API form when the backend reports an unconfigured CLI', async () => {
@@ -390,7 +358,7 @@ it('hides the reference discount if the requested catalog no longer includes Fla
   expect(host.textContent).toContain('400+ 主流模型')
 })
 
-it('recognizes saved Modelflare settings and requires a separate RunningHub key', async () => {
+it('keeps saved Modelflare settings under Custom and requires a separate RunningHub key', async () => {
   mocks.settings.data = {
     ai_provider: 'openai_compat', ai_protocol: 'chat_completions',
     ai_base_url: 'https://modelflare.dev/v1', ai_model: 'saved-model',
@@ -400,10 +368,14 @@ it('recognizes saved Modelflare settings and requires a separate RunningHub key'
   vi.stubGlobal('fetch', fetcher)
   await setup()
   await openProviderList()
-  const [, , runningHub, modelflare] = providerOptions()
+  const cards = providerOptions()
+  const [, , runningHub] = cards
   const baseUrl = host.querySelector<HTMLInputElement>('input[placeholder^="https://"]')!
   const model = host.querySelector<HTMLInputElement>('input[placeholder="gpt-5.6-sol"]')!
-  expect(modelflare.getAttribute('aria-selected')).toBe('true')
+  expect(cards.some(card => card.textContent?.startsWith('Modelflare'))).toBe(false)
+  expect(cards[0].textContent).toContain('自定义')
+  expect(cards[0].getAttribute('aria-selected')).toBe('true')
+  expect(host.querySelector('a[href*="modelflare.dev"]')).toBeNull()
   expect(baseUrl.value).toBe('https://modelflare.dev/v1')
   expect(model.value).toBe('saved-model')
 
@@ -433,26 +405,26 @@ it('recognizes saved Modelflare settings and requires a separate RunningHub key'
   })
   expect(host.querySelector('[role=status]')?.textContent).toContain('连通成功')
 
-  // runningHub 选中后下拉已收起, 重新展开取回 Modelflare。
-  await selectProvider('Modelflare')
+  // runningHub 选中后下拉已收起, 重新展开取回「自定义」(保存的 Modelflare 配置归入自定义)。
+  await selectProvider('自定义')
   expect(host.querySelector('[aria-label="获取模型列表"]')).toBeNull()
   expect(host.textContent).not.toContain('Seedance 2.6')
   expect(baseUrl.value).toBe('https://modelflare.dev/v1')
-  expect(model.value).toBe('gpt-5.6-sol')
-  expect([...host.querySelectorAll('button[aria-pressed="true"]')].some(
-    button => button.textContent === 'Chat Completions',
-  )).toBe(true)
+  expect(model.value).toBe('saved-model')
   expect(keyInput.value).toBe('')
   expect([...host.querySelectorAll('button')].find(button => button.textContent === '测试连接')?.disabled).toBe(false)
   expect(aiCalls(fetcher)).toHaveLength(1)
 })
 
-it('offers the x6.ai preset and keeps an existing Kimi configuration available under Custom', async () => {
+it.each([
+  { name: 'Kimi', baseUrl: 'https://api.moonshot.cn/v1', model: 'saved-kimi-model', protocol: 'responses' },
+  { name: 'x6.ai', baseUrl: 'https://api.x6.ai/v1', model: 'saved-x6-model', protocol: 'chat_completions' },
+])('keeps saved $name settings under Custom without a preset', async ({ name, baseUrl, model, protocol }) => {
   mocks.settings.data = {
     ai_provider: 'openai_compat',
-    ai_protocol: 'responses',
-    ai_base_url: 'https://api.moonshot.cn/v1',
-    ai_model: 'saved-kimi-model',
+    ai_protocol: protocol,
+    ai_base_url: baseUrl,
+    ai_model: model,
     has_ai_key: true,
     ai_configured: true,
   }
@@ -462,34 +434,26 @@ it('offers the x6.ai preset and keeps an existing Kimi configuration available u
 
   await openProviderList()
   const cards = providerOptions()
-  const x6 = cards.find(card => card.textContent?.startsWith('x6.ai'))
-  const baseUrl = host.querySelector<HTMLInputElement>('input[placeholder^="https://"]')!
-  expect(cards.some(card => card.textContent?.startsWith('Kimi'))).toBe(false)
+  expect(cards.some(card => card.textContent?.startsWith(name))).toBe(false)
   expect(cards[0].textContent).toContain('自定义')
   expect(cards[0].getAttribute('aria-selected')).toBe('true')
-  expect(baseUrl.value).toBe('https://api.moonshot.cn/v1')
-  expect(x6).toBeDefined()
-  expect(x6?.textContent).toContain('优惠')
-  await act(async () => x6!.click())
+  expect(host.querySelector<HTMLInputElement>('input[placeholder^="https://"]')?.value).toBe(baseUrl)
+  expect(host.querySelector('a[href*="x6.ai"]')).toBeNull()
+  // 断言完毕再点触发按钮收起下拉, 后续 selectProvider 会重新展开。
+  await openProviderList()
 
-  expect(baseUrl.value).toBe('https://api.x6.ai/v1')
-  expect(host.querySelector('a[href="https://console.x6.ai/register?code=tuSkEebA"]')?.textContent).toContain('推广链接')
+  await selectProvider('DeepSeek')
   await click('测试连接')
   expect(aiCalls(fetcher)).toHaveLength(0)
 
-  const keyInput = host.querySelector<HTMLInputElement>('input[type="password"]')!
-  await act(async () => {
-    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(keyInput, 'test-x6-key')
-    keyInput.dispatchEvent(new Event('input', { bubbles: true }))
-  })
+  await selectProvider('自定义')
   await click('测试连接')
 
   expect(aiCalls(fetcher)).toHaveLength(1)
   const [url, init] = aiCalls(fetcher)[0]
   expect(url).toBe('/api/settings/ai/test')
   expect(bodyOf(init)).toEqual({
-    provider: 'openai_compat', protocol: 'chat_completions', base_url: 'https://api.x6.ai/v1',
-    model: 'openai/gpt-6.2-sol-discount', api_key: 'test-x6-key',
+    provider: 'openai_compat', protocol, base_url: baseUrl, model,
   })
 })
 
@@ -506,14 +470,23 @@ it('keeps OpenDesign Go attribution on the partner link and off the API endpoint
   const openDesign = cards.find(card => card.textContent?.startsWith('OpenDesign Go'))
   expect(openDesign).toBeDefined()
   // 下拉选中后选项节点卸载, 徽标断言在点击前取好。
-  expect(openDesign!.textContent).toContain('合作伙伴')
+  expect(openDesign!.textContent).toContain('套餐')
   await act(async () => openDesign!.click())
 
   expect(host.querySelector<HTMLInputElement>('input[placeholder^="https://"]')?.value).toBe('https://amr-link.open-design.ai/v1')
   expect(host.querySelector<HTMLInputElement>('input[placeholder="gpt-5.6-sol"]')?.value).toBe('deepseek-v4.1-flash')
   const partnerLink = host.querySelector<HTMLAnchorElement>('a[href^="https://go.open-design.ai/"]')
   expect(partnerLink?.href).toBe(openDesignPartnerUrl)
-  expect(partnerLink?.textContent).toContain('OpenDesign Go')
+  expect(partnerLink?.textContent).toContain('查看 OpenDesign Go 套餐')
+  const intro = partnerLink?.parentElement?.textContent
+  expect(intro).toContain('月付首月 $8，次月起 $10/月')
+  expect(intro).not.toMatch(/年付|首年|次年|\$7\/月/)
+  expect(intro).toContain('额度不叠加')
+  expect(intro).toMatch(/DeepSeek V4\.1 Flash Eco.*最高折合 \$220.*27\.5 倍/)
+  expect(intro).toMatch(/Kimi K3\.2 Flash Eco.*最高折合 \$140.*17\.5 倍/)
+  expect(intro).toContain('视频生成低至 $0.01/条（HappyWan Lite · 5 秒 · 480p）')
+  expect(intro).toContain('支持文生视频和图生视频')
+  expect(intro).not.toMatch(/Go-Plus|\$16|\$20\/月/)
   expect([...host.querySelectorAll('button[aria-pressed="true"]')].some(
     button => button.textContent === 'Chat Completions',
   )).toBe(true)

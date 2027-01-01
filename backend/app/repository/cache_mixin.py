@@ -17,7 +17,7 @@ from app.enriched_generation import (
 )
 from app.market import Market
 from app.market_time import cn_today
-from app.parquet import ENRICHED_STORAGE_SCHEMA, is_appledouble, scan_enriched_parquet
+from app.parquet import ENRICHED_STORAGE_SCHEMA, is_appledouble, read_enriched_parquet, scan_enriched_parquet
 from app.polars_guard import guarded_collect
 from app.repository.storage import (
     _ENRICHED_WARMUP_MAX_ATTEMPTS,
@@ -251,7 +251,8 @@ class CacheMixin:
 
             step = time.perf_counter()
             logger.info("enriched refresh step start: read latest parquet %s", target_parquet)
-            df_latest = pl.read_parquet(target_parquet, glob=False)
+            # 按标准 18 列读: 最新分区若是旧 15 列 schema, 分红因子列补 null
+            df_latest = read_enriched_parquet(target_parquet)
             logger.info("enriched refresh step done: read latest parquet rows=%d (%.2fs)", len(df_latest), time.perf_counter() - step)
             if df_latest.is_empty():
                 logger.info("enriched refresh skipped: latest parquet empty (%.2fs)", time.perf_counter() - started)
@@ -275,7 +276,8 @@ class CacheMixin:
                 # 按扫描 schema 筛选而非仅看最新日分区, 避免最新日缺列拖累历史分区 (#622)
                 read_cols = [c for c in ["symbol", "date", "open", "high", "low", "close",
                                          "volume", "amount", "quote_ts", "raw_close", "raw_high", "raw_low",
-                                         "turnover_rate", "consecutive_limit_ups", "consecutive_limit_downs"]
+                                         "turnover_rate", "consecutive_limit_ups", "consecutive_limit_downs",
+                                         "dividend_yield", "dividend_count", "payout_ratio"]
                              if c in lf_cols]
 
                 step = time.perf_counter()
@@ -720,7 +722,8 @@ class CacheMixin:
                 return
             latest = date.fromisoformat(dates[-1])
             target_parquet = enriched_dir / f"date={dates[-1]}" / "part.parquet"
-            df_latest = pl.read_parquet(target_parquet, glob=False)
+            # 按标准 18 列读: 最新分区若是旧 15 列 schema, 分红因子列补 null
+            df_latest = read_enriched_parquet(target_parquet)
             if df_latest.is_empty():
                 return
 
@@ -767,7 +770,8 @@ class CacheMixin:
                 return
             latest = date.fromisoformat(dates[-1])
             target_parquet = enriched_dir / f"date={dates[-1]}" / "part.parquet"
-            df_latest = pl.read_parquet(target_parquet, glob=False)
+            # 按标准 18 列读: 最新分区若是旧 15 列 schema, 分红因子列补 null
+            df_latest = read_enriched_parquet(target_parquet)
             if df_latest.is_empty():
                 return
 

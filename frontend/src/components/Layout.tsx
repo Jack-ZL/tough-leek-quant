@@ -426,7 +426,8 @@ export function Layout() {
 	// 更新检查 (单例 store): 启动静默查一次 GitHub Releases, 供左下角版本号徽标
 	const { status: updateStatus, info: updateInfo } = useUpdateCheck()
 	const availableUpdate = updateStatus === 'found' ? updateInfo : null
-	const { data: prefs } = usePreferences()
+	// 本地查询缓存延迟写入，保存菜单后立即刷新可能读到旧布局。仅在外壳挂载时重新核对。
+	const { data: prefs } = usePreferences({ refetchOnMount: 'always' })
 	useMigrateStockInfoBarLayout(prefs?.stock_info_bar_layout)
 	// 批量端点单请求上限 = 前端分块大小 (与后端校验同源, 见 lib/klineBatchLimits)。
 	// 在渲染期写入而非 effect: 分块助手在子组件 queryFn 内调用, 而 queryFn 早于
@@ -463,8 +464,9 @@ export function Layout() {
 
 	const allNav = getNavigationEntries(analysisMenus?.items ?? [])
 	const navById = new Map(allNav.map(item => [item.id, item]))
-	const layout = resolveNavLayout(prefs?.nav_layout, allNav, prefs?.nav_order)
-	const visibleLayout = visibleNavLayout(layout, allNav, prefs?.nav_hidden ?? [])
+	const hiddenNav = prefs?.nav_hidden ?? []
+	const layout = resolveNavLayout(prefs?.nav_layout, allNav, prefs?.nav_order, hiddenNav)
+	const visibleLayout = visibleNavLayout(layout, allNav, hiddenNav)
 	const [groupOpen, setGroupOpen] = useState<Record<string, boolean>>(() => {
 		try {
 			const value = JSON.parse(localStorage.getItem('tf-nav-groups') || '{}')
@@ -973,7 +975,9 @@ export function Layout() {
 									className="tsp-nav-row tsp-nav-subitem"
 									title={group.name}
 								>
-									<span className={`h-1.5 w-1.5 shrink-0 rounded-full ${dotColor}`} aria-hidden="true" />
+									<span className="tsp-nav-icon" aria-hidden="true">
+										<span className={`h-1.5 w-1.5 rounded-full ${dotColor}`} />
+									</span>
 									<span className="tsp-nav-label">{group.name}</span>
 									{pctInfo && pctInfo.pct != null && (
 										<span
@@ -1092,7 +1096,7 @@ export function Layout() {
 								return entry ? renderNavItem(entry) : null
 							}
 							const ids = navPageIds(node)
-							return <NavFolder key={node.id} label={node.label} active={node.id === activeGroupId}
+							return <NavFolder key={node.id} group={node} active={node.id === activeGroupId}
 								expanded={isGroupOpen(node)} rail={railMode} popupOpen={railGroupId === node.id}
 								onToggle={() => toggleGroup(node)} onPopupChange={open => setRailGroupId(open ? node.id : null)}
 								indicators={<>

@@ -69,6 +69,23 @@ CAPABILITY_REGISTRY: list[dict] = [
         },
     },
     {
+        "id": "instruments",
+        "label": "个股维表",
+        "desc": "代码、名称、股本与交易规则",
+        "field": "instruments_data_provider",
+        "default": "tickflow",
+        "tf_tier": "none",
+        # 独立路由: 日K可以走插件源, 维表另指一个声明式源 (二者互不影响)
+        "markets": {
+            "CN": {"supported": True},
+            "HK": {
+                "supported": True,
+                "source": "eastmoney",
+                "note": "直连东财 F10 概况 + 腾讯在市闸门 → instruments_hk; 不走偏好路由",
+            },
+        },
+    },
+    {
         "id": "adj_factor",
         "label": "除权因子",
         "desc": "前复权计算基准",
@@ -416,6 +433,7 @@ def _current_routing() -> dict[str, str]:
     return {
         "realtime_data_provider": preferences.get_realtime_data_provider(),
         "daily_data_provider": preferences.get_daily_data_provider(),
+        "instruments_data_provider": preferences.get_instruments_data_provider(),
         "minute_data_provider": preferences.get_minute_data_provider(),
         "full_minute_data_provider": preferences.get_full_minute_data_provider(),
         "depth5_data_provider": preferences.get_depth5_data_provider(),
